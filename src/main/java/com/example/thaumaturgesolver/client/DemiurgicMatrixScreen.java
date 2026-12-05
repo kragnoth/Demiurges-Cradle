@@ -14,8 +14,15 @@ import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.Slot;
+import com.example.thaumaturgesolver.matrix.StabilityTier;
+import net.minecraft.ChatFormatting;
+import java.util.List;
 
-/** The Demiurgic Matrix screen, drawn in code so it needs no texture: slots, progress bar, status and price. */
+/**
+ * The Demiurgic Matrix screen, drawn in code so it needs no texture: slots, progress bar, status, stability and price.
+ * The price is laid out in two small-text columns of up to six rows, so an item with many aspects still fits; only a
+ * price longer than that is cut, and the last cell then says how many more there are (never for a single leftover).
+ */
 public final class DemiurgicMatrixScreen extends AbstractContainerScreen<DemiurgicMatrixMenu> {
     private static final int PANEL = 0xFF2B2233;
     private static final int EDGE = 0xFF6B4FA0;
@@ -25,11 +32,20 @@ public final class DemiurgicMatrixScreen extends AbstractContainerScreen<Demiurg
     private static final int BAR_Y = 34;
     private static final int BAR_W = 56;
     private static final int BAR_H = 8;
-    private static final int MAX_LINES = 4;
-    private static final int BUTTON_X = 104;
-    private static final int BUTTON_Y = 86;
-    private static final int BUTTON_W = 64;
-    private static final int BUTTON_H = 14;
+    private static final int BUTTON_X = 50;
+    private static final int BUTTON_Y = 46;
+    private static final int BUTTON_W = 58;
+    private static final int BUTTON_H = 12;
+    private static final int STATUS_Y = 60;
+    private static final int STABILITY_Y = 71;
+    private static final int PRICE_Y = 83;
+    private static final int ROWS_Y = 93;
+    private static final int ROW_H = 8;
+    private static final int COL_X = 8;
+    private static final int COL_W = 84;
+    private static final int ROWS = 6;
+    private static final int CELLS = ROWS * 2;
+    private static final float SMALL = 0.75F;
 
     private Button redstoneButton;
     private RedstoneMode shownMode;
@@ -37,7 +53,7 @@ public final class DemiurgicMatrixScreen extends AbstractContainerScreen<Demiurg
     public DemiurgicMatrixScreen(DemiurgicMatrixMenu menu, Inventory inventory, Component title) {
         super(menu, inventory, title);
         imageWidth = 176;
-        imageHeight = 214;
+        imageHeight = 238;
     }
 
     @Override
@@ -64,6 +80,23 @@ public final class DemiurgicMatrixScreen extends AbstractContainerScreen<Demiurg
         }
         super.render(graphics, mouseX, mouseY, partialTick);
         renderTooltip(graphics, mouseX, mouseY);
+        int localX = mouseX - leftPos;
+        int localY = mouseY - topPos;
+        if (localX >= COL_X && localX < imageWidth - COL_X && localY >= STABILITY_Y - 1 && localY < STABILITY_Y + 10) {
+            graphics.renderComponentTooltip(font, stabilityTooltip(), mouseX, mouseY);
+        }
+    }
+
+    private List<Component> stabilityTooltip() {
+        float stability = menu.stability();
+        return List.of(
+                StabilityTier.of(stability).label(),
+                Component.translatable(
+                        "gui.thaumaturge_solver.demiurgic_matrix.stability.value", String.format("%.1f", stability)),
+                Component.translatable("gui.thaumaturge_solver.demiurgic_matrix.stability.tip_1")
+                        .withStyle(ChatFormatting.GRAY),
+                Component.translatable("gui.thaumaturge_solver.demiurgic_matrix.stability.tip_2")
+                        .withStyle(ChatFormatting.GRAY));
     }
 
     @Override
@@ -89,12 +122,14 @@ public final class DemiurgicMatrixScreen extends AbstractContainerScreen<Demiurg
         BlockEntityDemiurgicMatrix matrix = menu.matrix();
         graphics.drawString(font, title, titleLabelX, titleLabelY, 0xFFE9DDFF, false);
         graphics.drawString(font, playerInventoryTitle, inventoryLabelX, inventoryLabelY, 0xFFB8A8D8, false);
-        graphics.drawString(font, matrix.statusComponent(), 8, 62, 0xFFFFFFFF, false);
+        drawFit(graphics, matrix.statusComponent(), COL_X, STATUS_Y, imageWidth - 2 * COL_X, 0xFFFFFFFF);
         graphics.drawString(
                 font,
-                Component.translatable("gui.thaumaturge_solver.demiurgic_matrix.redstone"),
-                BUTTON_X,
-                BUTTON_Y - 10,
+                Component.translatable(
+                        "gui.thaumaturge_solver.demiurgic_matrix.stability",
+                        StabilityTier.of(menu.stability()).label()),
+                COL_X,
+                STABILITY_Y,
                 0xFFB8A8D8,
                 false);
         AspectList price = matrix.price();
@@ -102,39 +137,62 @@ public final class DemiurgicMatrixScreen extends AbstractContainerScreen<Demiurg
             return;
         }
         graphics.drawString(
-                font,
-                Component.translatable("gui.thaumaturge_solver.demiurgic_matrix.price"),
-                8,
-                74,
-                0xFFB8A8D8,
-                false);
+                font, Component.translatable("gui.thaumaturge_solver.demiurgic_matrix.price"), COL_X, PRICE_Y, 0xFFB8A8D8, false);
         AspectList owed = matrix.owed();
         boolean running = matrix.job() != null;
-        int shown = 0;
-        for (AspectInstance entry : price.entries()) {
-            int lineY = 84 + shown * 10;
-            if (shown == MAX_LINES) {
-                graphics.drawString(
-                        font,
-                        Component.translatable(
-                                "gui.thaumaturge_solver.demiurgic_matrix.more", price.entries().size() - MAX_LINES),
-                        8,
-                        lineY,
-                        0xFF8F83A8,
-                        false);
-                break;
-            }
-            Component amount = running
-                    ? Component.literal(" " + (entry.amount() - owed.amountOf(entry.aspect())) + "/" + entry.amount())
-                    : Component.literal(" x" + entry.amount());
-            graphics.drawString(
-                    font,
-                    Component.empty().append(AspectComponents.name(entry.aspect())).append(amount),
-                    8,
-                    lineY,
-                    0xFFFFFFFF,
-                    false);
-            shown++;
+        List<AspectInstance> entries = price.entries();
+        // Show everything that fits. If it does not all fit, the last cell is the "more" note, so at least two are hidden.
+        int shown = entries.size() <= CELLS ? entries.size() : CELLS - 1;
+        for (int i = 0; i < shown; i++) {
+            AspectInstance entry = entries.get(i);
+            String amount = running
+                    ? (entry.amount() - owed.amountOf(entry.aspect())) + "/" + entry.amount()
+                    : "x" + entry.amount();
+            drawSmall(
+                    graphics,
+                    Component.empty().append(AspectComponents.name(entry.aspect())).append(" " + amount),
+                    cellX(i),
+                    cellY(i),
+                    0xFFFFFFFF);
         }
+        if (entries.size() > CELLS) {
+            drawSmall(
+                    graphics,
+                    Component.translatable("gui.thaumaturge_solver.demiurgic_matrix.more", entries.size() - shown),
+                    cellX(shown),
+                    cellY(shown),
+                    0xFF8F83A8);
+        }
+    }
+
+    private static int cellX(int index) {
+        return COL_X + (index % 2) * COL_W;
+    }
+
+    private static int cellY(int index) {
+        return ROWS_Y + (index / 2) * ROW_H;
+    }
+
+    private void drawSmall(GuiGraphics graphics, Component text, int x, int y, int color) {
+        graphics.pose().pushPose();
+        graphics.pose().translate(x, y, 0.0F);
+        graphics.pose().scale(SMALL, SMALL, 1.0F);
+        graphics.drawString(font, text, 0, 0, color, false);
+        graphics.pose().popPose();
+    }
+
+    /** Draws text at normal size, or shrunk to fit if it would run past the panel. */
+    private void drawFit(GuiGraphics graphics, Component text, int x, int y, int maxWidth, int color) {
+        int width = font.width(text);
+        if (width <= maxWidth) {
+            graphics.drawString(font, text, x, y, color, false);
+            return;
+        }
+        float scale = (float) maxWidth / width;
+        graphics.pose().pushPose();
+        graphics.pose().translate(x, y, 0.0F);
+        graphics.pose().scale(scale, scale, 1.0F);
+        graphics.drawString(font, text, 0, 0, color, false);
+        graphics.pose().popPose();
     }
 }

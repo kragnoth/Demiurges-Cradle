@@ -1,8 +1,10 @@
 # Construction Vat ("Demiurgic Matrix"): design notes and handoff
 
-Status: **All six phases plus the instability/failure mechanic written, untested.** Block, item and block entity are registered (`vat/DemiurgicRegistry`, `BlockDemiurgicMatrix`,
-`BlockEntityDemiurgicMatrix`); caster right-click forms the altar. Phase 6 polish is built except sounds, particles and a goggles readout. Nothing is compiled in the
-authoring sandbox, so the user builds and tests. Read this file first, then `PROGRESS.md`.
+Status: **Built, compiled and play-tested by the user** (phases 1 to 6, the instability and flawed-copy mechanic, redstone
+modes and the event-mode safety setting). **Written but not yet built or tested:** the stability readout in the GUI, the
+Jade goggles tooltip, and the price-list layout fix (section 22). The block, block entity, menu, screen, renderer and
+registry are in `matrix/` and `client/`; the recipe and research entry are datapack JSON. Read this file first, then
+`PROGRESS.md`. Sections 1 to 20 are the original design and per-phase notes; sections 21 and 22 record what changed since.
 
 ## 1. What we are building
 An **Infusion Matrix altar with a Demiurgic Matrix block on top instead of the Infusion Matrix block.** Same shape and same
@@ -409,3 +411,44 @@ The glass block model is unchanged; a block entity renderer (`client/DemiurgicMa
 - Not built: particles and extra sounds (only the forming chime and finish chime exist), a goggles readout (`IGogglesReadout`),
   and replacing the flat glass texture with a custom one. If the lines render too thin or too faint, thicker lines need a
   custom render type rather than `lines()`.
+
+## 21. Changes made in the repo since the phase notes (read from the user's repo; the user made these in other sessions)
+These replace or extend behaviour described in earlier sections.
+- **Redstone modes** (`matrix/RedstoneMode`, GUI button): `IGNORED` (default), `HIGH` (only while powered), `LOW` (only while
+  unpowered), `PULSE` (each rising edge makes exactly one copy). The mode, `Running` and `Powered` are saved. The GUI button
+  sends menu button id `BUTTON_REDSTONE` (0) through the vanilla menu-button packet (`clickMenuButton`). This replaces the
+  old plain "powered = paused" rule: the status is now `STOPPED` (was `PAUSED`) with a wait-for-high/low/pulse message, an
+  unfinished copy is kept and resumes, and swapping the archetype of a stopped Matrix abandons its unfinished copy (paid
+  essentia is lost). `isLocked()` is now "job != null && running".
+- **Instability tuning** (section 18 still describes the base mechanic): default `instability` is now **0.5** (was 1.0).
+  Stability now wears **only on a work cycle that actually moved essentia** (`drainOne` returns whether it did), so a starved
+  or empty altar never destabilises, and idle recovery also runs while a job is stopped or starved.
+- **Event mode and cooldown** (`CommonConfig.EventMode`): `eventMode` is `WARP_ONLY` (default: adds 2 to 5 temporary warp,
+  or 1 permanent with `permanentWarpChance`, default 0.1, to a nearby player; no damage), `NON_LETHAL` (Thaumaturge's own
+  outcomes except zaps, harm and explosions, rerolled up to eight times) or `FULL` (exactly Thaumaturge's infusion events,
+  which can hurt or kill). `eventCooldownSeconds` (default 300, 0 = none, held in memory so a reload resets it) limits how
+  often an event can fire; a flawed copy is still made either way. This fixed the random damage near the Matrix.
+- Forming: a wand used on an already formed Matrix now says so (`wand_formed`) instead of doing nothing.
+
+## 22. Stability readout, Jade goggles tooltip, price-list layout (written, not yet built)
+- **`matrix/StabilityTier`:** a readable name and colour for the stability number: Stable above 12.5 (half the cap), Steady
+  from 0, Strained down to -25, Unstable down to -60, Critical below. The first three cut-offs match the stability modifier.
+- **GUI:** the menu now carries the stability to the client with a `DataSlot` (stability x 10, refreshed in `broadcastChanges`),
+  read with `menu.stability()`. The screen shows "Stability: <tier>" under the status line; hovering it shows the exact value
+  and a two-line hint. The redstone button moved to sit under the progress bar and the panel is taller (238) to make room.
+- **Price list:** now two columns of small text, six rows (12 entries). If there are more than 12, the last cell says "+N more"
+  with N at least 2, so a single leftover is never hidden. Long status text is shrunk to fit instead of running off the panel.
+- **Other "more" text:** the aspect-hover combo list (`AspectHints`) now shows up to 8 entries before cutting (it used to cut at
+  6 and say "and 1 more"), and the wording is "+N more". A phrase like "and 1 additional" that is not in this addon comes from
+  another mod's tooltip and is not changed here.
+- **Jade (optional):** `compat/jade/` has `DemiurgicJadePlugin` (found by Jade itself, so it only loads when Jade is installed),
+  `DemiurgicDataProvider` (sends stability to the client on demand) and `DemiurgicComponentProvider` (status, archetype and
+  stability; the number too while sneaking). It only shows for a player wearing goggles or other revealing gear
+  (`GogglesAccess.wearsRevealingGear`), the same rule as Thaumaturge's own readouts. Registered against `Block.class` like
+  Thaumaturge's plugin, with the provider filtering by block entity. Build: `build.gradle` adds `compileOnly` and `runtimeOnly`
+  `maven.modrinth:jade:${jade_version}` and `gradle.properties` adds `jade_version=15.10.5+neoforge`, the version Thaumaturge's
+  own build uses. Jade is not a hard dependency, but it is now on the dev runtime classpath.
+- **Not verified here:** the Jade API itself (only its use in Thaumaturge's own providers was read), so the build is the first check.
+- **Test:** open the GUI on a Matrix, check the stability line and its tooltip, and that a many-aspect item shows all its
+  entries in two columns. Wear goggles and look at a Matrix with Jade installed: status, archetype and stability appear; take
+  the goggles off and they do not. Sneak to see the number. Run a heavy copy on a weak altar and watch the tier fall.

@@ -37,6 +37,10 @@ dependencies {
     compileOnly files(thaumaturge_jar)
     runtimeOnly files(thaumaturge_jar)
 
+    // Jade, for the optional goggles tooltip on the Demiurgic Matrix (the version Thaumaturge itself builds against).
+    compileOnly "maven.modrinth:jade:${jade_version}"
+    runtimeOnly "maven.modrinth:jade:${jade_version}"
+
     // Thaumaturge's own required runtime dependencies, so the dev client can start.
     compileOnly 'org.jspecify:jspecify:1.0.0'
     runtimeOnly 'maven.modrinth:lithostitched:1.8.0-neoforge-21.1'

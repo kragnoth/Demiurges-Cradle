@@ -6,6 +6,7 @@ import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ContainerLevelAccess;
+import net.minecraft.world.inventory.DataSlot;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.items.ItemStackHandler;
@@ -16,16 +17,19 @@ public final class DemiurgicMatrixMenu extends AbstractContainerMenu {
     /** Button id for the redstone-mode button, sent through the vanilla menu-button packet. */
     public static final int BUTTON_REDSTONE = 0;
     private static final int MACHINE_SLOTS = 1 + BlockEntityDemiurgicMatrix.OUTPUT_COUNT;
-    private static final int INVENTORY_Y = 132;
-    private static final int HOTBAR_Y = 190;
+    private static final int INVENTORY_Y = 156;
+    private static final int HOTBAR_Y = 214;
 
     private final BlockEntityDemiurgicMatrix matrix;
     private final ContainerLevelAccess access;
+    /** Stability times ten, kept in step with the server each tick so the screen can show it. */
+    private final DataSlot stabilitySlot = DataSlot.standalone();
 
     public DemiurgicMatrixMenu(int containerId, Inventory inventory, BlockEntityDemiurgicMatrix matrix) {
         super(DemiurgicRegistry.DEMIURGIC_MATRIX_MENU.get(), containerId);
         this.matrix = matrix;
         this.access = ContainerLevelAccess.create(matrix.getLevel(), matrix.getBlockPos());
+        addDataSlot(stabilitySlot);
         ItemStackHandler items = matrix.items();
         addSlot(new ArchetypeSlot(items, BlockEntityDemiurgicMatrix.ARCHETYPE, 26, 30));
         for (int i = 0; i < BlockEntityDemiurgicMatrix.OUTPUT_COUNT; i++) {
@@ -48,6 +52,19 @@ public final class DemiurgicMatrixMenu extends AbstractContainerMenu {
             return new DemiurgicMatrixMenu(containerId, inventory, matrix);
         }
         throw new IllegalStateException("No Demiurgic Matrix at " + pos);
+    }
+
+    @Override
+    public void broadcastChanges() {
+        if (matrix.getLevel() != null && !matrix.getLevel().isClientSide()) {
+            stabilitySlot.set(Math.round(matrix.stability() * 10.0F));
+        }
+        super.broadcastChanges();
+    }
+
+    /** The altar's stability as last sent by the server (to one decimal place). */
+    public float stability() {
+        return stabilitySlot.get() / 10.0F;
     }
 
     public BlockEntityDemiurgicMatrix matrix() {

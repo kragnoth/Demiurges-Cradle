@@ -46,10 +46,14 @@ The addon is no longer client-only: install it on the server too (decon automati
 5. **Auto-aspects for modded items** (conditional datapack JSON or recipe-derived aspects). Start by reading
    `content/aspect/AspectIndexBuilder` and `RegisterAspectContributorsEvent`.
 6. Focal Manipulator (spell editor) helpers, golem presets, taint presets: brainstorm only, nothing verified.
-7. **Construction Vat / Demiurgic Matrix** (designed, not built): an Infusion Matrix altar with a Demiurgic Matrix block on top in
-   place of the matrix block. It holds an archetype item and duplicates it for essentia from jars, reusing the matrix's
-   structure check, forming, cost and speed. Full design and open decisions are in `VAT-DESIGN.md`. Phases 1 (block, forming) and 2 (sided
-   inventory, archetype rules) are written but untested; phases 3 to 6 remain. First addon content that registers blocks, block entities and a menu.
+7. **Demiurgic Matrix (the construction vat)** (built, compiled and play-tested by the user): an infusion altar with a Demiurgic
+   Matrix block on top in place of the Infusion Matrix. It holds an archetype item and duplicates it for essentia drained from
+   nearby jars, reusing the matrix's structure check, forming, cost and speed. Has a GUI, hopper access (insert on every side but
+   the bottom, take output from the bottom), redstone modes, infusion-style instability with flawed copies, a research entry and
+   an Infusion-Matrix-gated recipe, and an animated wireframe-tesseract renderer. Full design, per-phase notes and the changes
+   made since are in `DEMIURGIC-MATRIX-DESIGN.md` (sections 16 to 22). Written but not yet built or tested: the GUI stability
+   readout, the Jade goggles tooltip and the price-list layout fix (section 22).
+   `archetype_blacklist` is deliberately left empty: nothing with aspects is progression-critical.
 
 ## Working notes
 - No Gradle build was possible in the authoring sandbox (maven not reachable); every build/compile error came from the user's
@@ -80,7 +84,7 @@ The addon is no longer client-only: install it on the server too (decon automati
 - **Matrix instability (built after phase 4, see DEMIURGIC-MATRIX-DESIGN.md section 18):** infusion-style stability; an
   unstable altar fires Thaumaturge's instability events and flaws the copy into a random item from one of the original's
   smallest item tags (or nothing). Config `instability` and `flawedOutputs`. Phase 5 (research entry and Infusion-Matrix-gated recipe, DEMIURGIC-MATRIX-DESIGN.md section 19) is written but untested.
-- **Vat visuals done (DEMIURGIC-MATRIX-DESIGN.md section 20):** wireframe 4D cube, floating archetype, matrix-style wake-up. Still open: particles, extra sounds, goggles readout, custom texture.
+- **Vat visuals done (DEMIURGIC-MATRIX-DESIGN.md section 20):** wireframe 4D cube, floating archetype, matrix-style wake-up. Still open: particles, extra sounds, a custom glass texture, aspect icons in the price list. (The goggles readout is now a Jade tooltip, section 22.)
 
 ## Instability fix (latest)
 - Unfed matrix with an item in it was wearing stability and firing events (zaps, warp) at nearby players. Fixed: wear only
@@ -90,3 +94,4 @@ The addon is no longer client-only: install it on the server too (decon automati
 ## Redstone control (latest)
 - Wand start/stop removed (wand only forms). A GUI Redstone button cycles Ignored/High/Low/Pulse. `repeat` config removed.
   See DEMIURGIC-MATRIX-DESIGN.md 18c. Existing matrices load as Ignored. Not compiled yet.
+- **Redstone modes, event-mode safety setting, stability readout, Jade goggles tooltip, price-list layout fix:** see DEMIURGIC-MATRIX-DESIGN.md sections 21 and 22.

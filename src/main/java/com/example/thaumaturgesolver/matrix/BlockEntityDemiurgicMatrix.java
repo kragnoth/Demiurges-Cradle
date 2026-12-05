@@ -152,6 +152,10 @@ public final class BlockEntityDemiurgicMatrix extends AbstractSyncedBlockEntity 
         return items.getStackInSlot(ARCHETYPE);
     }
 
+    public float stability() {
+        return stability;
+    }
+
     public Status status() {
         return status;
     }

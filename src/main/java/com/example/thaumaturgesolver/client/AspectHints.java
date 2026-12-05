@@ -62,10 +62,12 @@ final class AspectHints {
         boolean reveal = SolverConfig.REVEAL_UNDISCOVERED.get();
         List<Component> lines = new ArrayList<>();
         lines.add(Component.translatable("gui.thaumaturge_solver.hint.combines").withStyle(ChatFormatting.GRAY));
+        // Never print "and 1 more" when the extra line would have fit: only cut a list that is clearly long.
+        int limit = combos.size() <= MAX_COMBOS + 2 ? combos.size() : MAX_COMBOS;
         int shown = 0;
         for (Combo c : combos) {
-            if (shown++ == MAX_COMBOS) {
-                lines.add(Component.translatable("gui.thaumaturge_solver.hint.more", combos.size() - MAX_COMBOS)
+            if (shown++ == limit) {
+                lines.add(Component.translatable("gui.thaumaturge_solver.hint.more", combos.size() - limit)
                         .withStyle(ChatFormatting.DARK_GRAY));
                 break;
             }
