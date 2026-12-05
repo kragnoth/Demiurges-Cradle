@@ -1,0 +1,3062 @@
+Reviewing the uploaded project files for renaming.
+
+I'll look at what's in the zip first, to see what the matrix is currently called and everywhere that name appears.
+
+I've renamed the Construction Vat / Tesseract to the Demiurgic Matrix. It's a name I picked, so say if you'd rather have another. It's applied across the project, and every JSON file still validates. I haven't built or loaded the project, since the block still has no Java behind it.
+
+Why this name
+Same family as Thaumaturge's devices. It follows the "adjective + Matrix" pattern of the Infusion Matrix and Mnemonic Matrix.
+Lore fit. In Plato's Timaeus the Demiurge is the craftsman who fashions the material world after an eternal pattern, which is what this block does with the item you place in it. I also renamed that item slot from "template" to archetype. So the lang reads "cannot serve as an archetype" and "The Demiurgic Matrix hums into alignment."
+No collisions. Demiurge, Demiurgic, Archetype, Genesis, Athanor and Opus don't appear in Thaumaturge's English text, and I checked Tesseract and Ovum too.
+What changed
+Block id. thaumaturge_solver:tesseract is now thaumaturge_solver:demiurgic_matrix. That covers the blockstate, block and item models, texture filename and loot table.
+Blacklist tag. vat_blacklist is now archetype_blacklist.
+Lang keys. vat.* is now demiurgic_matrix.*, with lore-flavoured text.
+Docs. VAT-DESIGN.md is now DEMIURGIC-MATRIX-DESIGN.md, with a "renamed from" note. In its prose "the Demiurge" means this block and altar, so it can't be confused with the Infusion Matrix. README.md and PROGRESS.md are updated to match.
+Version. I left mod_version alone, since nothing registered or user-visible changed.
+Notes
+Texture. The 16×16 texture is still the cube-in-cube tesseract artwork, only the file was renamed. It still reads as a lattice, but I can redraw it as something more alchemical, such as a sealed sphere or an ovum with an inner flame.
+Other names. If you'd like a different name, I'd pick from Genesis Matrix (plainer), Archetypal Matrix (leans on the template idea) or Plasmatorium (the "-orium" style of Thaumaturge's Thaumatorium, though it sounds close to that device). Switching is a quick find-and-replace over the same set of files.
+
+The updated package is in /mnt/user-data/outputs/:
+
+thaumaturge-solver-addon.zip
+
+ok, start work on implementing the demiurgic matrix
+
+Starting with the phased plan in the design doc. First I'll re-orient: the current addon state, the handoff notes, and the Thaumaturge classes the design says to build on (I'll verify each against the source rather than trusting the notes).
+
+The altar check matches the design doc exactly. Now the real matrix block and block entity: forming, ticking, saving, syncing.
+
+bash
+
+cd /home/claude/work/thaum/Thaumaturge-1.21.1/src/main/java/com/leclowndu93150/thaumaturge && cat content/infusion/BlockInfusionMatrix.java; wc -l content/infusion/BlockEntityInfusionMatrix.java; sed -n 1,140p content/infusion/BlockEntityInfusionMatrix.java
+
+Output
+
+package com.leclowndu93150.thaumaturge.content.infusion;
+
+import com.leclowndu93150.thaumaturge.registry.TTBlockEntities;
+import com.mojang.serialization.MapCodec;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.BaseEntityBlock;
+import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntityTicker;
+import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraft.world.phys.shapes.VoxelShape;
+import org.jspecify.annotations.Nullable;
+
+public final class BlockInfusionMatrix extends BaseEntityBlock {
+    public static final MapCodec<BlockInfusionMatrix> CODEC = simpleCodec(BlockInfusionMatrix::new);
+
+    private static final VoxelShape SHAPE = box(0.8, 0.8, 0.8, 15.2, 15.2, 15.2);
+
+    public BlockInfusionMatrix(Properties properties) {
+        super(properties);
+    }
+
+    @Override
+    protected MapCodec<BlockInfusionMatrix> codec() {
+        return CODEC;
+    }
+
+    @Override
+    public @Nullable BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
+        return new BlockEntityInfusionMatrix(pos, state);
+    }
+
+    @Override
+    protected VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
+        return SHAPE;
+    }
+
+    @Override
+    protected RenderShape getRenderShape(BlockState state) {
+        return RenderShape.INVISIBLE;
+    }
+
+    @Override
+    public <T extends BlockEntity> @Nullable BlockEntityTicker<T> getTicker(
+            Level level, BlockState state, BlockEntityType<T> type) {
+        return createTickerHelper(
+                type,
+                TTBlockEntities.INFUSION_MATRIX.get(),
+                level.isClientSide() ? BlockEntityInfusionMatrix::clientTick : BlockEntityInfusionMatrix::serverTick);
+    }
+}
+671 content/infusion/BlockEntityInfusionMatrix.java
+package com.leclowndu93150.thaumaturge.content.infusion;
+
+import com.leclowndu93150.thaumaturge.api.aspect.AspectInstance;
+import com.leclowndu93150.thaumaturge.api.aspect.AspectList;
+import com.leclowndu93150.thaumaturge.api.casters.IInteractWithCaster;
+import com.leclowndu93150.thaumaturge.api.infusion.InfusionCraftedEvent;
+import com.leclowndu93150.thaumaturge.api.items.IGogglesReadout;
+import com.leclowndu93150.thaumaturge.api.research.IResearchEntry;
+import com.leclowndu93150.thaumaturge.content.aspect.ReadOnlyAspectContainer;
+import com.leclowndu93150.thaumaturge.content.blockentity.AbstractSyncedBlockEntity;
+import com.leclowndu93150.thaumaturge.content.effect.Effects;
+import com.leclowndu93150.thaumaturge.content.particle.BoreSparkleParticleOptions;
+import com.leclowndu93150.thaumaturge.content.particle.InfusionCrumbsParticleOptions;
+import com.leclowndu93150.thaumaturge.content.research.ResearchProgressionEvents;
+import com.leclowndu93150.thaumaturge.registry.TTBlockEntities;
+import com.leclowndu93150.thaumaturge.registry.TTSounds;
+import com.leclowndu93150.thaumaturge.serialization.TTNbt;
+import java.text.DecimalFormat;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import net.minecraft.ChatFormatting;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.stats.Stats;
+import net.minecraft.util.Mth;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.common.NeoForge;
+import org.jspecify.annotations.Nullable;
+
+public final class BlockEntityInfusionMatrix extends AbstractSyncedBlockEntity
+        implements IGogglesReadout, IInteractWithCaster, ReadOnlyAspectContainer {
+    public static final float STABILITY_CAP = 25.0F;
+    private static final float STABILITY_FLOOR = -100.0F;
+    private static final int IDLE_VALIDATE_INTERVAL = 100;
+    private static final int CRAFT_VALIDATE_INTERVAL = 20;
+    private static final int CRAFT_RESURVEY_INTERVAL = 100;
+    private static final int ITEM_PULL_TICKS = 5;
+    private static final int INSTABILITY_ROLL_BOUND = 1500;
+    private static final float MIN_COST_MULT = 0.5F;
+    private static final float ESSENTIA_STARVE_PENALTY = 0.25F;
+    private static final int ESSENTIA_FX_RANGE_TICKS = 12;
+    private static final int CLIENT_SOURCE_BASE_COUNT = MatrixPullParticleMath.SOURCE_PARTICLE_COUNT;
+    private static final int CLIENT_SPARKLE_ODDS = 3;
+    private static final float SPARKLE_GREEN = MatrixPullParticleMath.SPARKLE_GREEN;
+    private static final int GLYPH_INTERVAL = 5;
+    private static final float GLYPH_RED_LOW = 0.55F;
+    private static final float GLYPH_RED_RANGE = 0.25F;
+    private static final float GLYPH_GREEN = 0.12F;
+    private static final float GLYPH_BLUE_LOW = 0.75F;
+    private static final float GLYPH_BLUE_RANGE = 0.25F;
+    private static final int GLYPH_LIFETIME = 7;
+    private static final float GLYPH_DRIFT = -0.03F;
+    private static final float UNSTABLE_SPARKS_AT_FLOOR = 0.2F;
+    private static final int PROBLEM_SPARK_INTERVAL = 20;
+    private static final float PROBLEM_SPARK_RED = 0.65F;
+    private static final float PROBLEM_SPARK_GREEN = 0.2F;
+    private static final float PROBLEM_SPARK_BLUE = 0.9F;
+    private static final float PROBLEM_SPARK_SIZE = 0.35F;
+    private static final double PROBLEM_SPARK_INSET = 0.25;
+    private static final double PROBLEM_SPARK_SPAN = 0.5;
+    private static final double CRUMB_ITEM_KICK = MatrixPullParticleMath.CRUMB_ITEM_KICK;
+    private static final double GOGGLES_TEXT_Y_OFFSET = 1.5;
+
+    private static final DecimalFormat STABILITY_FORMAT = new DecimalFormat("#######.##");
+    private static final String KEY_RESEARCH_LOCKED = "message.thaumaturge.infusion.research_locked";
+    private static final String STABILITY_LANG_PREFIX = "gui.thaumaturge.infusion.stability.";
+
+    private boolean active;
+    private float stability;
+    private float stabilityReplenish;
+    private @Nullable InfusionCraftJob job;
+    private int count;
+    private long activeSince = -1L;
+    private long craftStartedAt = -1L;
+    private int itemPullCountdown;
+    private boolean checkSurroundings = true;
+    private @Nullable MatrixEnvironment environment;
+    private final EssentiaSources essentiaSources = new EssentiaSources(this.worldPosition);
+
+    public float clientStartUp;
+    public int clientCraftTicks;
+    private boolean receivedAnimationState;
+    private boolean restoreClientAnimation;
+    private final Map<BlockPos, Integer> clientSourceFX = new HashMap<>();
+
+    public BlockEntityInfusionMatrix(BlockPos pos, BlockState state) {
+        super(TTBlockEntities.INFUSION_MATRIX.get(), pos, state);
+    }
+
+    public boolean isActive() {
+        return active;
+    }
+
+    public boolean isCrafting() {
+        return job != null;
+    }
+
+    public float stability() {
+        return stability;
+    }
+
+    public AspectList remainingEssentia() {
+        return job == null ? AspectList.EMPTY : job.essentia();
+    }
+
+    @Override
+    public AspectList getAspects() {
+        return remainingEssentia();
+    }
+
+    public static void serverTick(Level level, BlockPos pos, BlockState state, BlockEntityInfusionMatrix matrix) {
+        if (level instanceof ServerLevel serverLevel) {
+            matrix.tickServer(serverLevel);
+        }
+    }
+
+    public static void clientTick(Level level, BlockPos pos, BlockState state, BlockEntityInfusionMatrix matrix) {
+        matrix.tickClient();
+    }
+
+    private MatrixEnvironment environment(ServerLevel level) {
+
+
+bash
+
+cd /home/claude/work/thaum/Thaumaturge-1.21.1/src/main/java/com/leclowndu93150/thaumaturge && sed -n 140,330p content/infusion/BlockEntityInfusionMatrix.java
+
+Output
+
+    private MatrixEnvironment environment(ServerLevel level) {
+        if (environment == null || checkSurroundings) {
+            checkSurroundings = false;
+            environment = MatrixEnvironment.survey(level, worldPosition);
+            if (stabilityReplenish != environment.stabilityReplenish()) {
+                stabilityReplenish = environment.stabilityReplenish();
+                setChanged();
+                syncToClient();
+            }
+        }
+        return environment;
+    }
+
+    private void tickServer(ServerLevel level) {
+        count++;
+        if (isCrafting() && count % CRAFT_RESURVEY_INTERVAL == 0) {
+            checkSurroundings = true;
+        }
+        MatrixEnvironment env = environment(level);
+        flagProblemBlocks(level, env);
+        int interval = isCrafting() ? CRAFT_VALIDATE_INTERVAL : IDLE_VALIDATE_INTERVAL;
+        if (count % interval == 0 && !MatrixEnvironment.validLocation(level, worldPosition)) {
+            active = false;
+            job = null;
+            setChanged();
+            syncToClient();
+            return;
+        }
+        int countDelay = Math.max(1, env.cycleTime() / 2);
+        if (active && !isCrafting() && stability < STABILITY_CAP && count % Math.max(5, countDelay) == 0) {
+            stability = Math.min(STABILITY_CAP, stability + Math.max(0.1F, env.stabilityReplenish()));
+            setChanged();
+            syncToClient();
+        }
+        if (active && isCrafting() && count % countDelay == 0) {
+            craftCycle(level, env, countDelay);
+            setChanged();
+            syncToClient();
+        }
+        if (active && isCrafting()) {
+            crackle(level);
+            if (count % GLYPH_INTERVAL != 0) {
+                return;
+            }
+            if (count % 65 == 0) {
+                level.playSound(null, worldPosition, TTSounds.INFUSER.get(), SoundSource.BLOCKS, 0.5F, 1.0F);
+            }
+            RandomSource random = level.getRandom();
+            Effects.blockRunes(level, Vec3.atLowerCornerOf(centralPedestal()))
+                    .color(
+                            GLYPH_RED_LOW + random.nextFloat() * GLYPH_RED_RANGE,
+                            GLYPH_GREEN,
+                            GLYPH_BLUE_LOW + random.nextFloat() * GLYPH_BLUE_RANGE)
+                    .duration(GLYPH_LIFETIME)
+                    .gravity(GLYPH_DRIFT)
+                    .send();
+        }
+    }
+
+    private void crackle(ServerLevel level) {
+        float unrest = stability < 0.0F ? Math.min(1.0F, stability / STABILITY_FLOOR) : 0.0F;
+        RandomSource random = level.getRandom();
+        if (unrest <= 0.0F || random.nextFloat() >= unrest * UNSTABLE_SPARKS_AT_FLOOR) {
+            return;
+        }
+        Vec3 point = Vec3.atLowerCornerWithOffset(
+                worldPosition, random.nextDouble(), random.nextDouble(), random.nextDouble());
+        sendSpark(level, point);
+    }
+
+    private void flagProblemBlocks(ServerLevel level, MatrixEnvironment env) {
+        if (env.problemBlocks().isEmpty() || count % PROBLEM_SPARK_INTERVAL != 0) {
+            return;
+        }
+        RandomSource random = level.getRandom();
+        BlockPos problem =
+                env.problemBlocks().get(random.nextInt(env.problemBlocks().size()));
+        double x = PROBLEM_SPARK_INSET + random.nextDouble() * PROBLEM_SPARK_SPAN;
+        double y = PROBLEM_SPARK_INSET + random.nextDouble() * PROBLEM_SPARK_SPAN;
+        double z = PROBLEM_SPARK_INSET + random.nextDouble() * PROBLEM_SPARK_SPAN;
+        sendSpark(level, Vec3.atLowerCornerWithOffset(problem, x, y, z));
+    }
+
+    private static void sendSpark(ServerLevel level, Vec3 point) {
+        Effects.spark(level, point)
+                .color(PROBLEM_SPARK_RED, PROBLEM_SPARK_GREEN, PROBLEM_SPARK_BLUE)
+                .size(PROBLEM_SPARK_SIZE)
+                .send();
+    }
+
+    @Override
+    public boolean onCasterRightClick(
+            Level level, ItemStack casterStack, Player player, BlockPos pos, Direction side, InteractionHand hand) {
+        if (level instanceof ServerLevel serverLevel) {
+            onRightClick(serverLevel, player);
+        }
+        return true;
+    }
+
+    public void onRightClick(ServerLevel level, Player player) {
+        if (active && !isCrafting()) {
+            tryStartCraft(level, player);
+        } else if (!active && MatrixEnvironment.validLocation(level, worldPosition)) {
+            level.playSound(null, worldPosition, TTSounds.CRAFTSTART.get(), SoundSource.BLOCKS, 0.5F, 1.0F);
+            active = true;
+            activeSince = level.getGameTime();
+            setChanged();
+            syncToClient();
+        }
+    }
+
+    public boolean tryStartCraft(ServerLevel level, Player player) {
+        checkSurroundings = true;
+        essentiaSources.invalidate();
+        if (!MatrixEnvironment.validLocation(level, worldPosition)) {
+            active = false;
+            setChanged();
+            syncToClient();
+            return false;
+        }
+        MatrixEnvironment env = environment(level);
+        InfusionInput input = stagedInput(level, env);
+        if (input.catalyst().isEmpty() || input.components().isEmpty()) {
+            return false;
+        }
+        InfusionRecipeMatcher.Match match = InfusionRecipeMatcher.find(level, player, input);
+        if (match == null) {
+            return false;
+        }
+        if (match.locked()) {
+            match.recipe()
+                    .researchGate()
+                    .ifPresent(gate -> player.displayClientMessage(
+                            Component.translatable(KEY_RESEARCH_LOCKED, researchName(level, gate.entry())), true));
+            return false;
+        }
+        InfusionJobRecipe recipe = match.recipe();
+        InfusionCraftJob pendingJob = createCraftJob(recipe, input, env, player, level);
+        if (pendingJob == null) {
+            return false;
+        }
+        job = pendingJob;
+        craftStartedAt = level.getGameTime();
+        level.playSound(null, worldPosition, TTSounds.CRAFTSTART.get(), SoundSource.BLOCKS, 0.5F, 1.0F);
+        setChanged();
+        syncToClient();
+        return true;
+    }
+
+    private static Component researchName(ServerLevel level, ResourceLocation entry) {
+        return level.registryAccess()
+                .lookupOrThrow(IResearchEntry.REGISTRY_KEY)
+                .get(ResourceKey.create(IResearchEntry.REGISTRY_KEY, entry))
+                .map(holder -> Component.translatable(holder.value().nameKey()))
+                .orElseGet(() -> Component.literal(entry.toString()));
+    }
+
+    static @Nullable InfusionCraftJob createCraftJob(
+            InfusionJobRecipe recipe, InfusionInput input, MatrixEnvironment env, Player player, ServerLevel level) {
+        List<ItemStack> ingredients = recipe.jobComponents(input);
+        if (ingredients == null) {
+            return null;
+        }
+        AspectList cost = scaledCost(env, recipe.jobEssentia(input));
+        return new InfusionCraftJob(
+                ingredients,
+                cost,
+                recipe.jobResult(input, level.getRandom(), level.registryAccess()),
+                input.catalyst().copyWithCount(1),
+                recipe.jobInstability(input),
+                Optional.of(player.getUUID()),
+                cost);
+    }
+
+    InfusionInput stagedInput(ServerLevel level) {
+        return stagedInput(level, environmentSnapshot(level));
+    }
+
+    AspectList projectedCost(ServerLevel level, AspectList essentia) {
+        return scaledCost(environmentSnapshot(level), essentia);
+    }
+
+    private MatrixEnvironment environmentSnapshot(ServerLevel level) {
+        return environment != null && !checkSurroundings ? environment : MatrixEnvironment.survey(level, worldPosition);
+    }
+
+    private InfusionInput stagedInput(ServerLevel level, MatrixEnvironment env) {
+        List<ItemStack> components = new ArrayList<>();
+        for (BlockPos pedestalPos : env.pedestals()) {
+            ItemStack stack = pedestalItem(level, pedestalPos);
+            if (!stack.isEmpty()) {
+
+
+bash
+
+cd /home/claude/work/thaum/Thaumaturge-1.21.1/src/main/java/com/leclowndu93150/thaumaturge && sed -n 330,520p content/infusion/BlockEntityInfusionMatrix.java
+
+Output
+
+            if (!stack.isEmpty()) {
+                components.add(stack.copyWithCount(1));
+            }
+        }
+        return new InfusionInput(pedestalItem(level, centralPedestal()), components);
+    }
+
+    private static AspectList scaledCost(MatrixEnvironment env, AspectList essentia) {
+        float costMult = Math.max(MIN_COST_MULT, env.costMult());
+        AspectList scaled = AspectList.EMPTY;
+        for (AspectInstance instance : essentia.entries()) {
+            int amount = (int) (instance.amount() * costMult);
+            if (amount > 0) {
+                scaled = scaled.add(instance.aspect(), amount);
+            }
+        }
+        return scaled;
+    }
+
+    static ItemStack preserveCatalystDamage(ItemStack result, ItemStack catalyst) {
+        ItemStack worn = result.copy();
+        if (catalyst.isDamageableItem()
+                && catalyst.getDamageValue() > 0
+                && worn.isDamageableItem()
+                && worn.getDamageValue() == 0) {
+            float damageRatio = (float) catalyst.getDamageValue() / catalyst.getMaxDamage();
+            worn.setDamageValue((int) (worn.getMaxDamage() * damageRatio));
+        }
+        return worn;
+    }
+
+    private void craftCycle(ServerLevel level, MatrixEnvironment env, int countDelay) {
+        if (job == null) {
+            return;
+        }
+        RandomSource rand = level.getRandom();
+        stability -= rand.nextFloat() * lossPerCycle();
+        stability = Mth.clamp(stability + env.stabilityReplenish(), STABILITY_FLOOR, STABILITY_CAP);
+        boolean valid = catalystStillPresent(level);
+        if (!valid || (stability < 0.0F && rand.nextInt(INSTABILITY_ROLL_BOUND) <= Math.abs(stability))) {
+            InstabilityEvents.trigger(level, worldPosition, env.pedestals(), stability);
+            stability += 5.0F + rand.nextFloat() * 5.0F;
+            if (valid) {
+                syncToClient();
+                return;
+            }
+        }
+        if (!valid) {
+            failCraft(level);
+            return;
+        }
+        if (!job.essentia().isEmpty()) {
+            drainEssentiaCycle(level, countDelay);
+            return;
+        }
+        if (job.ingredients().isEmpty()) {
+            finishCraft(level);
+            return;
+        }
+        pullIngredientCycle(level, env);
+    }
+
+    private float lossPerCycle() {
+        if (job == null) {
+            return 0.0F;
+        }
+        return job.instability() / stabilityModifier();
+    }
+
+    private float stabilityModifier() {
+        if (stability > STABILITY_CAP / 2.0F) {
+            return 5.0F;
+        }
+        if (stability >= 0.0F) {
+            return 6.0F;
+        }
+        return stability > -25.0F ? 7.0F : 8.0F;
+    }
+
+    private String stabilityTierKey() {
+        if (stability > STABILITY_CAP / 2.0F) {
+            return "very_stable";
+        }
+        if (stability >= 0.0F) {
+            return "stable";
+        }
+        return stability > -25.0F ? "unstable" : "very_unstable";
+    }
+
+    @Override
+    public Vec3 readoutAnchor() {
+        return new Vec3(0.0, GOGGLES_TEXT_Y_OFFSET, 0.0);
+    }
+
+    @Override
+    public List<Component> readout() {
+        Component tier = Component.translatable(STABILITY_LANG_PREFIX + stabilityTierKey())
+                .withStyle(ChatFormatting.BOLD);
+        Component gain = Component.translatable(
+                        STABILITY_LANG_PREFIX + "gain_amount", STABILITY_FORMAT.format(stabilityReplenish))
+                .withStyle(ChatFormatting.GOLD, ChatFormatting.ITALIC);
+        float lpc = lossPerCycle();
+        if (lpc == 0.0F) {
+            return List.of(tier, gain);
+        }
+        Component loss = Component.translatable(STABILITY_LANG_PREFIX + "loss_range", STABILITY_FORMAT.format(lpc))
+                .withStyle(ChatFormatting.RED, ChatFormatting.ITALIC);
+        return List.of(tier, gain, loss);
+    }
+
+    private boolean catalystStillPresent(ServerLevel level) {
+        if (job == null) {
+            return false;
+        }
+        ItemStack current = pedestalItem(level, centralPedestal());
+        return !current.isEmpty() && ItemStack.isSameItemSameComponents(current, job.catalyst());
+    }
+
+    private void drainEssentiaCycle(ServerLevel level, int countDelay) {
+        for (AspectInstance instance : job.essentia().entries()) {
+            if (instance.amount() <= 0) {
+                continue;
+            }
+            if (essentiaSources.drain(level, instance.aspect(), instance.amount() > 1 ? countDelay : 0)) {
+                job.setEssentia(job.essentia().reduce(instance.aspect(), 1));
+                syncToClient();
+                return;
+            }
+            stability -= ESSENTIA_STARVE_PENALTY;
+        }
+        syncToClient();
+    }
+
+    private void pullIngredientCycle(ServerLevel level, MatrixEnvironment env) {
+        List<ItemStack> ingredients = job.ingredients();
+        for (int a = 0; a < ingredients.size(); a++) {
+            for (BlockPos pedestalPos : env.pedestals()) {
+                if (!(level.getBlockEntity(pedestalPos) instanceof BlockEntityPedestal pedestal)) {
+                    continue;
+                }
+                ItemStack stack = pedestal.getItem();
+                if (stack.isEmpty() || !ItemStack.isSameItemSameComponents(stack, ingredients.get(a))) {
+                    continue;
+                }
+                if (itemPullCountdown == 0) {
+                    itemPullCountdown = ITEM_PULL_TICKS;
+                    InfusionFx.itemStream(level, worldPosition, pedestalPos);
+                } else if (--itemPullCountdown < 1) {
+                    ItemStack remainder = stack.getItem().hasCraftingRemainingItem(stack)
+                            ? stack.getItem().getCraftingRemainingItem(stack)
+                            : ItemStack.EMPTY;
+                    pedestal.setItem(remainder == null ? ItemStack.EMPTY : remainder.copy());
+                    ingredients.remove(a);
+                    setChanged();
+                }
+                return;
+            }
+            RandomSource random = level.getRandom();
+            if (random.nextInt(1 + a) == 0) {
+                job.oweOneMore(random);
+                stability -= ESSENTIA_STARVE_PENALTY;
+                syncToClient();
+            }
+        }
+    }
+
+    private void failCraft(ServerLevel level) {
+        job = null;
+        level.playSound(null, worldPosition, TTSounds.CRAFTFAIL.get(), SoundSource.BLOCKS, 1.0F, 0.6F);
+        setChanged();
+        syncToClient();
+    }
+
+    private void finishCraft(ServerLevel level) {
+        if (!(level.getBlockEntity(centralPedestal()) instanceof BlockEntityPedestal pedestal)) {
+            job = null;
+            syncToClient();
+            return;
+        }
+        ItemStack catalyst = pedestal.getItem();
+        ServerPlayer crafter = job.player()
+                .map(uuid -> level.getServer().getPlayerList().getPlayer(uuid))
+                .orElse(null);
+        InfusionCraftedEvent event = NeoForge.EVENT_BUS.post(new InfusionCraftedEvent(
+                level, worldPosition, crafter, catalyst.copy(), preserveCatalystDamage(job.result(), catalyst)));
+        ItemStack result = event.getResult();
+        pedestal.setItem(result);
+        job = null;
+        if (crafter != null && !result.isEmpty()) {
+            awardCraft(crafter, result);
+        }
+
+Checking how the drain call fits the design.
+
+bash
+
+cd /home/claude/work/thaum/Thaumaturge-1.21.1/src/main/java/com/leclowndu93150/thaumaturge && sed -n 540,671p content/infusion/BlockEntityInfusionMatrix.java | grep -n "saveAdditional\|loadAdditional\|getUpdatePacket\|getUpdateTag\|handleUpdateTag\|TTNbt" | head; grep -n "TTNbt\|saveAdditional\|loadAdditional\|writeSync\|readSync\|syncToClient\|setChangedAndSync" -r content/blockentity/AbstractSyncedBlockEntity.java; echo ------; cat content/blockentity/AbstractSyncedBlockEntity.java; echo -----; cat content/infusion/EssentiaSources.java
+
+Output
+
+106:    protected void saveAdditional(CompoundTag output, HolderLookup.Provider registries) {
+107:        super.saveAdditional(output, registries);
+113:            TTNbt.store(output, "Job", InfusionCraftJob.CODEC, registries, job);
+119:    protected void loadAdditional(CompoundTag input, HolderLookup.Provider registries) {
+120:        super.loadAdditional(input, registries);
+125:        job = TTNbt.read(input, "Job", InfusionCraftJob.CODEC, registries).orElse(null);
+20:        saveAdditional(output, registries);
+35:    public final void syncToClient() {
+42:    public final void setChangedAndSync() {
+44:        syncToClient();
+------
+package com.leclowndu93150.thaumaturge.content.blockentity;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.block.state.BlockState;
+
+public abstract class AbstractSyncedBlockEntity extends BlockEntity {
+    protected AbstractSyncedBlockEntity(BlockEntityType<?> type, BlockPos pos, BlockState state) {
+        super(type, pos, state);
+    }
+
+    protected void writeClientData(CompoundTag output, HolderLookup.Provider registries) {
+        saveAdditional(output, registries);
+    }
+
+    @Override
+    public CompoundTag getUpdateTag(HolderLookup.Provider registries) {
+        CompoundTag output = new CompoundTag();
+        writeClientData(output, registries);
+        return output;
+    }
+
+    @Override
+    public Packet<ClientGamePacketListener> getUpdatePacket() {
+        return ClientboundBlockEntityDataPacket.create(this);
+    }
+
+    public final void syncToClient() {
+        if (level != null && !level.isClientSide()) {
+            BlockState state = getBlockState();
+            level.sendBlockUpdated(worldPosition, state, state, Block.UPDATE_CLIENTS);
+        }
+    }
+
+    public final void setChangedAndSync() {
+        setChanged();
+        syncToClient();
+    }
+}
+-----
+package com.leclowndu93150.thaumaturge.content.infusion;
+
+import com.leclowndu93150.thaumaturge.api.aspect.AspectCapabilities;
+import com.leclowndu93150.thaumaturge.api.aspect.IAspect;
+import com.leclowndu93150.thaumaturge.api.aspect.IAspectSource;
+import com.leclowndu93150.thaumaturge.api.essentia.EssentiaAccess;
+import com.leclowndu93150.thaumaturge.api.essentia.EssentiaPull;
+import com.leclowndu93150.thaumaturge.api.essentia.IEssentiaConduit;
+import com.leclowndu93150.thaumaturge.content.effect.EffectDispatch;
+import com.leclowndu93150.thaumaturge.content.world.LoadedChunks;
+import com.leclowndu93150.thaumaturge.content.world.space.LevelSpaces;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.function.Predicate;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.phys.Vec3;
+import org.jspecify.annotations.Nullable;
+
+public final class EssentiaSources {
+    private static final int DEFAULT_RANGE = 12;
+    private static final long RETRY_DELAY_TICKS = 200L;
+    private static final int STREAM_TYPE_TAG = 0;
+    private static final int STREAM_COUNT_BOUND = 8;
+    private static final float STREAM_SCALE = 0.1F;
+    private static final double STREAM_DRIFT = 0.0;
+    private static final int UNIT = 1;
+    private static final double FACING_SLACK = 0.5;
+
+    private final BlockPos owner;
+    private final int range;
+    private @Nullable Direction facing;
+    private @Nullable Predicate<BlockEntity> ignore;
+    private @Nullable Vec3 drainTarget;
+    private @Nullable List<BlockPos> cache;
+    private long retryAfter;
+
+    public EssentiaSources(BlockPos owner) {
+        this(owner, DEFAULT_RANGE);
+    }
+
+    public EssentiaSources(BlockPos owner, int range) {
+        this.owner = owner.immutable();
+        this.range = range;
+    }
+
+    public void invalidate() {
+        cache = null;
+        retryAfter = 0L;
+    }
+
+    public EssentiaSources facing(Direction facing) {
+        this.facing = facing;
+        return this;
+    }
+
+    public EssentiaSources ignoring(Predicate<BlockEntity> ignore) {
+        this.ignore = ignore;
+        return this;
+    }
+
+    public EssentiaSources drainEffectTarget(Vec3 target) {
+        this.drainTarget = target;
+        return this;
+    }
+
+    public boolean drain(ServerLevel level, Holder<IAspect> aspect, int extend) {
+        long now = level.getGameTime();
+        if (now < retryAfter) {
+            return false;
+        }
+        List<Candidate> candidates = candidates(level, aspect);
+        candidates.sort(
+                Comparator.comparingInt(Candidate::priority).reversed().thenComparingDouble(Candidate::distance));
+        for (Candidate candidate : candidates) {
+            if (candidate.source().isBlocked() || !candidate.source().drain(aspect, UNIT)) {
+                continue;
+            }
+            markChanged(level, candidate.pos());
+            Vec3 target = drainTarget != null ? drainTarget : Vec3.atCenterOf(owner.below());
+            stream(
+                    level,
+                    Vec3.atCenterOf(candidate.pos()).add(candidate.source().drainEffectOffset()),
+                    target,
+                    aspect,
+                    extend);
+            return true;
+        }
+        return fail(now);
+    }
+
+    public boolean insert(ServerLevel level, Holder<IAspect> aspect, int extend) {
+        long now = level.getGameTime();
+        if (now < retryAfter) {
+            return false;
+        }
+        List<Candidate> candidates = new ArrayList<>();
+        for (Candidate candidate : candidates(level, aspect)) {
+            if (!candidate.source().isBlocked() && candidate.source().accepts(aspect)) {
+                candidates.add(candidate);
+            }
+        }
+        candidates.sort(Comparator.comparingInt(Candidate::priority)
+                .reversed()
+                .thenComparing(Comparator.comparingInt(Candidate::suction).reversed())
+                .thenComparing(Comparator.comparing(Candidate::empty))
+                .thenComparingDouble(Candidate::distance));
+        for (Candidate candidate : candidates) {
+            if (candidate.source().fill(aspect, UNIT) != 0) {
+                continue;
+            }
+            markChanged(level, candidate.pos());
+            stream(level, Vec3.atCenterOf(owner), Vec3.atCenterOf(candidate.pos()), aspect, extend);
+            return true;
+        }
+        return fail(now);
+    }
+
+    private boolean fail(long now) {
+        cache = null;
+        retryAfter = now + RETRY_DELAY_TICKS;
+        return false;
+    }
+
+    private void stream(ServerLevel level, Vec3 from, Vec3 to, Holder<IAspect> aspect, int extend) {
+        EffectDispatch.spawnEssentiaStream(
+                level,
+                from,
+                to,
+                aspect.value().color(),
+                STREAM_TYPE_TAG,
+                level.getRandom().nextInt(STREAM_COUNT_BOUND),
+                STREAM_SCALE,
+                extend,
+                STREAM_DRIFT);
+    }
+
+    private static void markChanged(ServerLevel level, BlockPos pos) {
+        BlockEntity entity = level.getBlockEntity(pos);
+        if (entity != null) {
+            entity.setChanged();
+        }
+    }
+
+    private List<Candidate> candidates(ServerLevel level, Holder<IAspect> aspect) {
+        if (cache == null) {
+            cache = scan(level);
+        }
+        List<Candidate> candidates = new ArrayList<>(cache.size());
+        for (BlockPos pos : cache) {
+            if (LoadedChunks.contains(level, pos)
+                    && LevelSpaces.withinCube(level, owner, pos, range)
+                    && level.getCapability(AspectCapabilities.CONTAINER, pos, null) instanceof IAspectSource source) {
+                candidates.add(new Candidate(
+                        pos,
+                        source,
+                        source.getSourcePriority(),
+                        suction(level, pos, aspect),
+                        source.getAspects().isEmpty(),
+                        LevelSpaces.distanceSqr(level, Vec3.atCenterOf(owner), Vec3.atCenterOf(pos))));
+            }
+        }
+        return candidates;
+    }
+
+    private static int suction(ServerLevel level, BlockPos pos, Holder<IAspect> aspect) {
+        IEssentiaConduit conduit = EssentiaAccess.conduit(level, pos, null);
+        if (conduit == null) {
+            return 0;
+        }
+        EssentiaPull pull = conduit.pull(null);
+        return aspect.equals(pull.aspect()) ? pull.strength() : 0;
+    }
+
+    private List<BlockPos> scan(ServerLevel level) {
+        int minX = owner.getX() - range;
+        int maxX = owner.getX() + range;
+        int minY = owner.getY() - range;
+        int maxY = owner.getY() + range;
+        int minZ = owner.getZ() - range;
+        int maxZ = owner.getZ() + range;
+        if (facing != null) {
+            int step = facing.getAxisDirection().getStep();
+            int near = 0;
+            int far = step * (range - 1);
+            int low = owner.get(facing.getAxis()) + Math.min(near, far);
+            int high = owner.get(facing.getAxis()) + Math.max(near, far);
+            switch (facing.getAxis()) {
+                case X -> {
+                    minX = low;
+                    maxX = high;
+                }
+                case Y -> {
+                    minY = low;
+                    maxY = high;
+                }
+                case Z -> {
+                    minZ = low;
+                    maxZ = high;
+                }
+            }
+        }
+        List<BlockPos> found = new ArrayList<>();
+        for (BlockPos pos : BlockPos.betweenClosed(minX, minY, minZ, maxX, maxY, maxZ)) {
+            if (!pos.equals(owner) && isSource(level, pos)) {
+                found.add(pos.immutable());
+            }
+        }
+        for (BlockPos center : LevelSpaces.foreignCentersNear(level, owner, range * Math.sqrt(3.0))) {
+            for (BlockPos pos :
+                    BlockPos.betweenClosed(center.offset(-range, -range, -range), center.offset(range, range, range))) {
+                if (LevelSpaces.withinCube(level, owner, pos, range) && inFront(level, pos) && isSource(level, pos)) {
+                    found.add(pos.immutable());
+                }
+            }
+        }
+        return found;
+    }
+
+    private boolean isSource(ServerLevel level, BlockPos pos) {
+        return LoadedChunks.contains(level, pos)
+                && level.getCapability(AspectCapabilities.CONTAINER, pos, null) instanceof IAspectSource
+                && !rejected(level, pos);
+    }
+
+    private boolean inFront(ServerLevel level, BlockPos pos) {
+        if (facing == null) {
+            return true;
+        }
+        double ahead = LevelSpaces.worldCenter(level, pos)
+                .subtract(LevelSpaces.worldCenter(level, owner))
+                .dot(LevelSpaces.faceNormal(level, owner, facing));
+        return ahead >= -FACING_SLACK && ahead <= range - 1 + FACING_SLACK;
+    }
+
+    private boolean rejected(ServerLevel level, BlockPos pos) {
+        if (ignore == null) {
+            return false;
+        }
+        BlockEntity entity = level.getBlockEntity(pos);
+        return entity != null && ignore.test(entity);
+    }
+
+    private record Candidate(
+            BlockPos pos, IAspectSource source, int priority, int suction, boolean empty, double distance) {}
+}
+
+Checking which data sources the matrix can use.
+
+bash
+
+cd /home/claude/work/thaum/Thaumaturge-1.21.1/src/main/java/com/leclowndu93150/thaumaturge && cat serialization/TTNbt.java | sed -n 1,80p; echo -----; grep -n "public\|CODEC" api/aspect/AspectList.java | head -50; echo -----; cat api/aspect/AspectIndexAccess.java | sed -n 1,80p
+
+Output
+
+package com.leclowndu93150.thaumaturge.serialization;
+
+import com.leclowndu93150.thaumaturge.Thaumaturge;
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.DynamicOps;
+import java.util.Optional;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.Tag;
+import org.jspecify.annotations.Nullable;
+
+public final class TTNbt {
+
+    private TTNbt() {}
+
+    public static <T> Optional<T> read(CompoundTag tag, String key, Codec<T> codec, HolderLookup.Provider registries) {
+        return read(tag, key, codec, registries.createSerializationContext(NbtOps.INSTANCE));
+    }
+
+    public static <T> Optional<T> read(CompoundTag tag, String key, Codec<T> codec) {
+        return read(tag, key, codec, NbtOps.INSTANCE);
+    }
+
+    private static <T> Optional<T> read(CompoundTag tag, String key, Codec<T> codec, DynamicOps<Tag> ops) {
+        Tag value = tag.get(key);
+        if (value == null) {
+            return Optional.empty();
+        }
+        return codec.parse(ops, value)
+                .resultOrPartial(error -> Thaumaturge.LOGGER.error("Failed to decode '{}': {}", key, error));
+    }
+
+    public static <T> void store(
+            CompoundTag tag, String key, Codec<T> codec, HolderLookup.Provider registries, T value) {
+        store(tag, key, codec, registries.createSerializationContext(NbtOps.INSTANCE), value);
+    }
+
+    public static <T> void store(CompoundTag tag, String key, Codec<T> codec, T value) {
+        store(tag, key, codec, NbtOps.INSTANCE, value);
+    }
+
+    private static <T> void store(CompoundTag tag, String key, Codec<T> codec, DynamicOps<Tag> ops, T value) {
+        codec.encodeStart(ops, value)
+                .resultOrPartial(error -> Thaumaturge.LOGGER.error("Failed to encode '{}': {}", key, error))
+                .ifPresent(encoded -> tag.put(key, encoded));
+    }
+
+    public static <T> void storeNullable(
+            CompoundTag tag, String key, Codec<T> codec, HolderLookup.Provider registries, @Nullable T value) {
+        if (value != null) {
+            store(tag, key, codec, registries, value);
+        }
+    }
+
+    public static <T> void storeNullable(CompoundTag tag, String key, Codec<T> codec, @Nullable T value) {
+        if (value != null) {
+            store(tag, key, codec, value);
+        }
+    }
+}
+-----
+30: * <p>For datapack serialization use {@link #CODEC}. For network sync use {@link #STREAM_CODEC}.
+34:public final class AspectList {
+36:    public static final AspectList EMPTY = new AspectList(Collections.emptyList());
+39:    public static final Codec<AspectList> CODEC = AspectInstance.CODEC
+52:    public static final Codec<AspectList> NON_EMPTY_CODEC = CODEC.validate(list ->
+56:    public static final StreamCodec<RegistryFriendlyByteBuf, AspectList> STREAM_CODEC =
+57:            AspectInstance.STREAM_CODEC.apply(ByteBufCodecs.list()).map(AspectList::ofEntries, AspectList::entries);
+72:    public static AspectList ofEntries(List<AspectInstance> entries) {
+87:    public static AspectList of(AspectInstance... entries) {
+96:    public List<AspectInstance> entries() {
+105:    public int size() {
+114:    public boolean isEmpty() {
+123:    public int totalAmount() {
+137:    public int amountOf(Holder<IAspect> aspect) {
+151:    public int amountOf(ResourceKey<IAspect> key, HolderLookup.Provider registries) {
+164:    public AspectList add(Holder<IAspect> aspect, int amount) {
+174:    public AspectList add(AspectInstance entry) {
+192:    public AspectList add(AspectList other) {
+208:    public AspectList remove(Holder<IAspect> aspect, int amount) {
+230:    public AspectList without(Holder<IAspect> aspect) {
+248:    public AspectList reduce(Holder<IAspect> aspect, int amount) {
+262:    public AspectList merge(AspectList other) {
+282:    public List<AspectInstance> sortedByTag() {
+293:    public List<AspectInstance> sortedByAmount() {
+304:    public Set<Holder<IAspect>> aspects() {
+313:    public boolean equals(Object o) {
+318:    public int hashCode() {
+323:    public String toString() {
+-----
+package com.leclowndu93150.thaumaturge.api.aspect;
+
+import java.util.function.Supplier;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+
+/**
+ * Static facade over the world's effective aspect index. This is the addon-facing way to read the
+ * aspect composition of any item; addons must not reach into the implementation package.
+ *
+ * <p>The backing {@link IAspectIndex} is rebuilt on every server resource reload and synced to
+ * clients, so both sides may call {@link #of(Item)} and {@link #of(ItemStack)} directly. Reads
+ * before the first index build return {@link AspectList#EMPTY} rather than throwing, because the
+ * empty index is bound as the initial value.
+ *
+ * <p>The implementation is bound once at mod init by Thaumaturge via {@link #bind(Supplier)}; addons
+ * must not call {@code bind}.
+ *
+ * @since 1.0.0
+ */
+public final class AspectIndexAccess {
+    private static Supplier<IAspectIndex> binding;
+
+    private AspectIndexAccess() {}
+
+    /**
+     * Returns the current aspect index.
+     *
+     * @return the live index; never null once bound
+     * @throws IllegalStateException when accessed before the implementation has bound the facade
+     */
+    public static IAspectIndex index() {
+        if (binding == null) {
+            throw new IllegalStateException("AspectIndexAccess accessed before binding");
+        }
+        return binding.get();
+    }
+
+    /**
+     * Looks up the aspect composition of the given item type.
+     *
+     * @param item the item to query
+     * @return the aspect list, or {@link AspectList#EMPTY} when the item is unknown
+     */
+    public static AspectList of(Item item) {
+        return index().of(item);
+    }
+
+    /**
+     * Looks up the effective aspect composition of the given stack, honoring per-stack component
+     * overrides.
+     *
+     * @param stack the stack to query
+     * @return the aspect list, or {@link AspectList#EMPTY} when none
+     */
+    public static AspectList of(ItemStack stack) {
+        return index().of(stack);
+    }
+
+    /**
+     * Binds the facade's implementation. Called once at mod init by Thaumaturge; addons must not
+     * call this.
+     *
+     * @param impl a supplier of the live index; must return the current index on every call
+     * @throws IllegalStateException when already bound
+     */
+    public static void bind(Supplier<IAspectIndex> impl) {
+        if (binding != null) {
+            throw new IllegalStateException("AspectIndexAccess already bound");
+        }
+        binding = impl;
+    }
+}
+
+
+bash
+
+cd /home/claude/work/thaum/Thaumaturge-1.21.1/src/main/java/com/leclowndu93150/thaumaturge && sed -n 200,262p api/aspect/AspectList.java; sed -n 1,60p api/aspect/AspectInstance.java | grep -n "record\|public" 
+
+Output
+
+    /**
+     * Returns an aspect list with the given amount of {@code aspect} removed. The aspect is
+     * dropped when its remaining amount would be zero or negative.
+     *
+     * @param aspect the aspect to remove from
+     * @param amount the amount to remove
+     * @return the resulting aspect list
+     */
+    public AspectList remove(Holder<IAspect> aspect, int amount) {
+        int index = indexOf(aspect);
+        if (index < 0) {
+            return this;
+        }
+        AspectInstance existing = entries.get(index);
+        int newAmount = existing.amount() - amount;
+        List<AspectInstance> next = new ArrayList<>(entries);
+        if (newAmount <= 0) {
+            next.remove(index);
+        } else {
+            next.set(index, existing.withAmount(newAmount));
+        }
+        return next.isEmpty() ? EMPTY : new AspectList(next);
+    }
+
+    /**
+     * Returns an aspect list with the given aspect removed entirely.
+     *
+     * @param aspect the aspect to drop
+     * @return the resulting aspect list
+     */
+    public AspectList without(Holder<IAspect> aspect) {
+        int index = indexOf(aspect);
+        if (index < 0) {
+            return this;
+        }
+        List<AspectInstance> next = new ArrayList<>(entries);
+        next.remove(index);
+        return next.isEmpty() ? EMPTY : new AspectList(next);
+    }
+
+    /**
+     * Returns an aspect list with the given amount reduced from {@code aspect}, only when the
+     * receiver has enough. Otherwise the receiver is returned unchanged.
+     *
+     * @param aspect the aspect
+     * @param amount the amount to remove
+     * @return the resulting aspect list, or the receiver when the operation would underflow
+     */
+    public AspectList reduce(Holder<IAspect> aspect, int amount) {
+        if (amountOf(aspect) < amount) {
+            return this;
+        }
+        return remove(aspect, amount);
+    }
+
+    /**
+     * Returns an aspect list whose entries are the maximum of this list's amounts and the
+     * given list's amounts.
+     *
+     * @param other the other list
+     * @return the merged aspect list
+     */
+    public AspectList merge(AspectList other) {
+19:public record AspectInstance(Holder<IAspect> aspect, int amount) {
+21:    public static final Codec<AspectInstance> CODEC = RecordCodecBuilder.create(builder -> builder.group(
+31:    public static final StreamCodec<RegistryFriendlyByteBuf, AspectInstance> STREAM_CODEC = StreamCodec.composite(
+38:    public AspectInstance {
+51:    public AspectInstance withAmount(int newAmount) {
+
+Now how Thaumaturge registers blocks, block entities and menus, and how its Deconstruction Table implements the same menu pattern I need.
+
+bash
+
+cd /home/claude/work/thaum/Thaumaturge-1.21.1/src/main/java/com/leclowndu93150/thaumaturge && grep -n "INFUSION_MATRIX\|DECONSTRUCTION_TABLE" registry/TTBlocks.java registry/TTItems.java registry/TTBlockEntities.java registry/TTMenus.java; sed -n 1,60p registry/TTMenus.java; echo ------; ls content/research/decon/; cat content/research/decon/BlockDeconstructionTable.java
+
+Output
+
+registry/TTBlocks.java:212:    public static final DeferredBlock<BlockDeconstructionTable> DECONSTRUCTION_TABLE = BLOCKS.registerBlock(
+registry/TTBlocks.java:772:    public static final DeferredBlock<BlockInfusionMatrix> INFUSION_MATRIX = BLOCKS.registerBlock(
+registry/TTItems.java:119:    public static final DeferredItem<BlockItem> DECONSTRUCTION_TABLE =
+registry/TTItems.java:120:            ITEMS.registerSimpleBlockItem(TTBlocks.DECONSTRUCTION_TABLE);
+registry/TTItems.java:958:    public static final DeferredItem<BlockItem> INFUSION_MATRIX =
+registry/TTItems.java:959:            ITEMS.registerSimpleBlockItem(TTBlocks.INFUSION_MATRIX);
+registry/TTBlockEntities.java:162:            DECONSTRUCTION_TABLE = BLOCK_ENTITIES.register(
+registry/TTBlockEntities.java:165:                            BlockEntityDeconstructionTable::new, Set.of(TTBlocks.DECONSTRUCTION_TABLE.get()), null));
+registry/TTBlockEntities.java:469:    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<BlockEntityInfusionMatrix>> INFUSION_MATRIX =
+registry/TTBlockEntities.java:473:                            BlockEntityInfusionMatrix::new, Set.of(TTBlocks.INFUSION_MATRIX.get()), null));
+registry/TTMenus.java:43:    public static final DeferredHolder<MenuType<?>, MenuType<MenuDeconstructionTable>> DECONSTRUCTION_TABLE =
+package com.leclowndu93150.thaumaturge.registry;
+
+import com.leclowndu93150.thaumaturge.TTIds;
+import com.leclowndu93150.thaumaturge.content.casters.MenuFocusPouch;
+import com.leclowndu93150.thaumaturge.content.device.MenuVoidSiphon;
+import com.leclowndu93150.thaumaturge.content.device.bore.MenuArcaneBore;
+import com.leclowndu93150.thaumaturge.content.device.mirror.MenuHandMirror;
+import com.leclowndu93150.thaumaturge.content.device.sprayer.MenuPotionSprayer;
+import com.leclowndu93150.thaumaturge.content.entity.construct.MenuTurretAdvanced;
+import com.leclowndu93150.thaumaturge.content.entity.construct.MenuTurretBasic;
+import com.leclowndu93150.thaumaturge.content.equipment.hover.MenuThaumostaticHarness;
+import com.leclowndu93150.thaumaturge.content.essentia.smeltery.MenuSmelter;
+import com.leclowndu93150.thaumaturge.content.essentia.thaumatorium.MenuThaumatorium;
+import com.leclowndu93150.thaumaturge.content.golem.logistics.MenuGolemLogistics;
+import com.leclowndu93150.thaumaturge.content.golem.press.MenuGolemBuilder;
+import com.leclowndu93150.thaumaturge.content.golem.seals.MenuSealBase;
+import com.leclowndu93150.thaumaturge.content.infusion.grindstone.MenuArcaneGrindstone;
+import com.leclowndu93150.thaumaturge.content.pech.MenuPech;
+import com.leclowndu93150.thaumaturge.content.research.decon.MenuDeconstructionTable;
+import com.leclowndu93150.thaumaturge.content.research.table.MenuResearchTable;
+import com.leclowndu93150.thaumaturge.content.spa.MenuSpa;
+import com.leclowndu93150.thaumaturge.content.spell.manipulator.MenuFocalManipulator;
+import com.leclowndu93150.thaumaturge.content.workbench.MenuArcaneWorkbench;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.world.inventory.MenuType;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.neoforge.common.extensions.IMenuTypeExtension;
+import net.neoforged.neoforge.registries.DeferredHolder;
+import net.neoforged.neoforge.registries.DeferredRegister;
+
+public final class TTMenus {
+    public static final DeferredRegister<MenuType<?>> MENUS = DeferredRegister.create(Registries.MENU, TTIds.MODID);
+
+    public static final DeferredHolder<MenuType<?>, MenuType<MenuArcaneGrindstone>> ARCANE_GRINDSTONE =
+            MENUS.register("arcane_grindstone", () -> IMenuTypeExtension.create(MenuArcaneGrindstone::new));
+
+    public static final DeferredHolder<MenuType<?>, MenuType<MenuFocalManipulator>> FOCAL_MANIPULATOR =
+            MENUS.register("focal_manipulator", () -> IMenuTypeExtension.create(MenuFocalManipulator::new));
+
+    public static final DeferredHolder<MenuType<?>, MenuType<MenuResearchTable>> RESEARCH_TABLE =
+            MENUS.register("research_table", () -> IMenuTypeExtension.create(MenuResearchTable::new));
+
+    public static final DeferredHolder<MenuType<?>, MenuType<MenuDeconstructionTable>> DECONSTRUCTION_TABLE =
+            MENUS.register("deconstruction_table", () -> IMenuTypeExtension.create(MenuDeconstructionTable::new));
+
+    public static final DeferredHolder<MenuType<?>, MenuType<MenuArcaneWorkbench>> ARCANE_WORKBENCH =
+            MENUS.register("arcane_workbench", () -> IMenuTypeExtension.create(MenuArcaneWorkbench::new));
+
+    public static final DeferredHolder<MenuType<?>, MenuType<MenuSpa>> SPA =
+            MENUS.register("spa", () -> IMenuTypeExtension.create(MenuSpa::new));
+
+    public static final DeferredHolder<MenuType<?>, MenuType<MenuPotionSprayer>> POTION_SPRAYER =
+            MENUS.register("potion_sprayer", () -> IMenuTypeExtension.create(MenuPotionSprayer::new));
+
+    public static final DeferredHolder<MenuType<?>, MenuType<MenuSmelter>> SMELTER =
+            MENUS.register("smelter", () -> IMenuTypeExtension.create(MenuSmelter::new));
+
+    public static final DeferredHolder<MenuType<?>, MenuType<MenuGolemBuilder>> GOLEM_BUILDER =
+            MENUS.register("golem_builder", () -> IMenuTypeExtension.create(MenuGolemBuilder::new));
+
+------
+AspectPrimals.java
+BlockDeconstructionTable.java
+BlockEntityDeconstructionTable.java
+MenuDeconstructionTable.java
+package com.leclowndu93150.thaumaturge.content.research.decon;
+
+import com.leclowndu93150.thaumaturge.TTIds;
+import com.leclowndu93150.thaumaturge.api.capability.PlayerResearchAccess;
+import com.leclowndu93150.thaumaturge.registry.TTBlockEntities;
+import com.mojang.serialization.MapCodec;
+import net.minecraft.ChatFormatting;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundSetActionBarTextPacket;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.BaseEntityBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntityTicker;
+import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
+import org.jspecify.annotations.Nullable;
+
+public final class BlockDeconstructionTable extends BaseEntityBlock {
+    private static final ResourceLocation DECONSTRUCTOR_RESEARCH = TTIds.rl("deconstructor");
+
+    public static final MapCodec<BlockDeconstructionTable> CODEC = simpleCodec(BlockDeconstructionTable::new);
+
+    private static final VoxelShape SHAPE = Shapes.or(
+            box(0.0, 13.0, 0.0, 16.0, 16.0, 16.0),
+            box(0.0, 0.0, 0.0, 3.0, 13.0, 3.0),
+            box(13.0, 0.0, 0.0, 16.0, 13.0, 3.0),
+            box(0.0, 0.0, 13.0, 3.0, 13.0, 16.0),
+            box(13.0, 0.0, 13.0, 16.0, 13.0, 16.0),
+            box(3.0, 8.0, 1.0, 13.0, 13.0, 2.0),
+            box(3.0, 8.0, 14.0, 13.0, 13.0, 15.0),
+            box(1.0, 8.0, 3.0, 2.0, 13.0, 13.0),
+            box(14.0, 8.0, 3.0, 15.0, 13.0, 13.0),
+            box(3.0, 1.0, 1.0, 13.0, 2.0, 2.0),
+            box(3.0, 1.0, 14.0, 13.0, 2.0, 15.0),
+            box(1.0, 1.0, 3.0, 2.0, 2.0, 13.0),
+            box(14.0, 1.0, 3.0, 15.0, 2.0, 13.0));
+
+    public BlockDeconstructionTable(Properties properties) {
+        super(properties);
+    }
+
+    @Override
+    protected MapCodec<BlockDeconstructionTable> codec() {
+        return CODEC;
+    }
+
+    @Override
+    public @Nullable BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
+        return new BlockEntityDeconstructionTable(pos, state);
+    }
+
+    @Override
+    protected VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
+        return SHAPE;
+    }
+
+    @Override
+    protected InteractionResult useWithoutItem(
+            BlockState state, Level level, BlockPos pos, Player player, BlockHitResult hit) {
+        if (!level.isClientSide()) {
+            if (player instanceof ServerPlayer serverPlayer
+                    && !PlayerResearchAccess.of(serverPlayer).hasCompleted(DECONSTRUCTOR_RESEARCH)) {
+                serverPlayer.connection.send(new ClientboundSetActionBarTextPacket(
+                        Component.translatable("message.thaumaturge.device.not_understood")
+                                .withStyle(ChatFormatting.DARK_PURPLE, ChatFormatting.ITALIC)));
+                return InteractionResult.SUCCESS;
+            }
+            if (level.getBlockEntity(pos) instanceof BlockEntityDeconstructionTable table) {
+                player.openMenu(table, pos);
+            }
+        }
+        return InteractionResult.SUCCESS;
+    }
+
+    @Override
+    public <T extends BlockEntity> @Nullable BlockEntityTicker<T> getTicker(
+            Level level, BlockState state, BlockEntityType<T> type) {
+        if (level.isClientSide()) {
+            return null;
+        }
+        return createTickerHelper(
+                type, TTBlockEntities.DECONSTRUCTION_TABLE.get(), BlockEntityDeconstructionTable::serverTick);
+    }
+
+    @Override
+    public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean movedByPiston) {
+        if (!movedByPiston && !state.is(newState.getBlock())) {
+            if (level.getBlockEntity(pos) instanceof BlockEntityDeconstructionTable table) {
+                table.dropContents(level, pos);
+            }
+        }
+        super.onRemove(state, level, pos, newState, movedByPiston);
+    }
+}
+
+
+Checking how the research gate is applied.
+
+Reading the block registration code and menu provider setup.
+
+Reading the Deconstruction Table's block entity, menu, screen, and registration
+
+bash
+
+cd /home/claude/work/thaum/Thaumaturge-1.21.1/src/main/java/com/leclowndu93150/thaumaturge && sed -n 205,222p registry/TTBlocks.java; sed -n 768,782p registry/TTBlocks.java; sed -n 158,168p registry/TTBlockEntities.java; echo ------BE; sed -n 1,80p content/research/decon/BlockEntityDeconstructionTable.java; echo ----MENU; cat content/research/decon/MenuDeconstructionTable.java
+
+Output
+
+            BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.WOOD)
+                    .strength(1.5F, 2.0F)
+                    .sound(SoundType.WOOD)
+                    .noOcclusion()
+                    .pushReaction(PushReaction.BLOCK));
+
+    public static final DeferredBlock<BlockDeconstructionTable> DECONSTRUCTION_TABLE = BLOCKS.registerBlock(
+            "deconstruction_table",
+            BlockDeconstructionTable::new,
+            BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.WOOD)
+                    .strength(2.5F)
+                    .sound(SoundType.WOOD)
+                    .noOcclusion());
+
+    public static final DeferredBlock<BlockArcaneWorkbench> ARCANE_WORKBENCH = BLOCKS.registerBlock(
+            "arcane_workbench",
+                    .strength(2.0F, 6.0F)
+                    .sound(SoundType.STONE)
+                    .pushReaction(PushReaction.BLOCK));
+
+    public static final DeferredBlock<BlockInfusionMatrix> INFUSION_MATRIX = BLOCKS.registerBlock(
+            "infusion_matrix",
+            BlockInfusionMatrix::new,
+            BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.STONE)
+                    .strength(5.0F, 10.0F)
+                    .sound(SoundType.STONE)
+                    .noOcclusion());
+
+    public static final DeferredBlock<BlockPedestal> PEDESTAL_ARCANE =
+            BLOCKS.registerBlock("pedestal_arcane", BlockPedestal::new, pedestalProps());
+                    () -> new BlockEntityType<>(
+                            BlockEntityResearchTable::new, Set.of(TTBlocks.RESEARCH_TABLE.get()), null));
+
+    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<BlockEntityDeconstructionTable>>
+            DECONSTRUCTION_TABLE = BLOCK_ENTITIES.register(
+                    "deconstruction_table",
+                    () -> new BlockEntityType<>(
+                            BlockEntityDeconstructionTable::new, Set.of(TTBlocks.DECONSTRUCTION_TABLE.get()), null));
+
+    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<BlockEntityArcaneWorkbench>>
+            ARCANE_WORKBENCH = BLOCK_ENTITIES.register(
+------BE
+package com.leclowndu93150.thaumaturge.content.research.decon;
+
+import com.leclowndu93150.thaumaturge.api.aspect.AspectIndexAccess;
+import com.leclowndu93150.thaumaturge.api.aspect.AspectList;
+import com.leclowndu93150.thaumaturge.api.aspect.IAspect;
+import com.leclowndu93150.thaumaturge.content.blockentity.AbstractSyncedBlockEntity;
+import com.leclowndu93150.thaumaturge.content.legacy.LegacyIds;
+import com.leclowndu93150.thaumaturge.content.research.pool.AspectPools;
+import com.leclowndu93150.thaumaturge.registry.TTBlockEntities;
+import com.leclowndu93150.thaumaturge.serialization.TTNbt;
+import java.util.List;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.NonNullList;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.Containers;
+import net.minecraft.world.MenuProvider;
+import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
+import net.neoforged.neoforge.items.ItemStackHandler;
+import org.jspecify.annotations.Nullable;
+
+public final class BlockEntityDeconstructionTable extends AbstractSyncedBlockEntity implements MenuProvider {
+    public static final int SLOT_INPUT = 0;
+    public static final int BREAK_TIME_TICKS = 40;
+    private static final int YIELD_ROLL = 80;
+
+    private static final Component TITLE = Component.translatable("gui.thaumaturge.deconstruction_table.title");
+
+    private final TableInventory inventory = new TableInventory();
+    private @Nullable ResourceLocation resultAspect;
+    private int breakTime;
+
+    public BlockEntityDeconstructionTable(BlockPos pos, BlockState state) {
+        super(TTBlockEntities.DECONSTRUCTION_TABLE.get(), pos, state);
+    }
+
+    public ItemStackHandler items() {
+        return inventory;
+    }
+
+    public @Nullable ResourceLocation resultAspect() {
+        return resultAspect;
+    }
+
+    public int breakTime() {
+        return breakTime;
+    }
+
+    @Override
+    public Component getDisplayName() {
+        return TITLE;
+    }
+
+    @Override
+    public @Nullable AbstractContainerMenu createMenu(int containerId, Inventory playerInventory, Player player) {
+        return new MenuDeconstructionTable(containerId, playerInventory, this);
+    }
+
+    public static void serverTick(Level level, BlockPos pos, BlockState state, BlockEntityDeconstructionTable table) {
+        if (!table.canBreak()) {
+            if (table.breakTime != BREAK_TIME_TICKS) {
+                table.breakTime = BREAK_TIME_TICKS;
+                table.setChanged();
+            }
+            return;
+        }
+        if (--table.breakTime <= 0) {
+----MENU
+package com.leclowndu93150.thaumaturge.content.research.decon;
+
+import com.leclowndu93150.thaumaturge.content.menu.AbstractTTMenu;
+import com.leclowndu93150.thaumaturge.content.menu.BlockMenu;
+import com.leclowndu93150.thaumaturge.registry.TTBlocks;
+import com.leclowndu93150.thaumaturge.registry.TTMenus;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.ContainerLevelAccess;
+import net.minecraft.world.inventory.DataSlot;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.neoforge.items.ItemStackHandler;
+import net.neoforged.neoforge.items.SlotItemHandler;
+import org.jspecify.annotations.Nullable;
+
+public final class MenuDeconstructionTable extends AbstractTTMenu implements BlockMenu<BlockEntityDeconstructionTable> {
+    public static final int INPUT_X = 63;
+    public static final int INPUT_Y = 15;
+    private static final int PLAYER_GRID_X = 8;
+    private static final int PLAYER_GRID_Y = 84;
+    private static final int HOTBAR_Y = 142;
+    private static final int TABLE_SLOTS = 1;
+
+    private final @Nullable BlockEntityDeconstructionTable blockEntity;
+    private final ContainerLevelAccess access;
+    private final BlockPos pos;
+    private final DataSlot breakTime = DataSlot.standalone();
+
+    public MenuDeconstructionTable(int containerId, Inventory playerInventory, RegistryFriendlyByteBuf buf) {
+        this(containerId, playerInventory, clientBlockEntity(playerInventory, buf.readBlockPos()));
+    }
+
+    private static @Nullable BlockEntityDeconstructionTable clientBlockEntity(Inventory playerInventory, BlockPos pos) {
+        return playerInventory.player.level().getBlockEntity(pos) instanceof BlockEntityDeconstructionTable table
+                ? table
+                : null;
+    }
+
+    public MenuDeconstructionTable(
+            int containerId, Inventory playerInventory, @Nullable BlockEntityDeconstructionTable blockEntity) {
+        super(TTMenus.DECONSTRUCTION_TABLE.get(), containerId);
+        this.blockEntity = blockEntity;
+        this.access = blockEntity != null
+                ? ContainerLevelAccess.create(blockEntity.getLevel(), blockEntity.getBlockPos())
+                : ContainerLevelAccess.NULL;
+        this.pos = blockEntity != null ? blockEntity.getBlockPos() : BlockPos.ZERO;
+        ItemStackHandler items = blockEntity != null ? blockEntity.items() : new ItemStackHandler(TABLE_SLOTS);
+
+        addSlot(new SlotItemHandler(items, BlockEntityDeconstructionTable.SLOT_INPUT, INPUT_X, INPUT_Y));
+
+        addInventoryExtendedSlots(playerInventory, PLAYER_GRID_X, PLAYER_GRID_Y);
+        addInventoryHotbarSlots(playerInventory, PLAYER_GRID_X, HOTBAR_Y);
+        breakTime.set(BlockEntityDeconstructionTable.BREAK_TIME_TICKS);
+        addDataSlot(breakTime);
+    }
+
+    @Override
+    public void broadcastChanges() {
+        if (blockEntity != null
+                && blockEntity.getLevel() != null
+                && !blockEntity.getLevel().isClientSide()) {
+            breakTime.set(blockEntity.breakTime());
+        }
+        super.broadcastChanges();
+    }
+
+    public int breakTime() {
+        return breakTime.get();
+    }
+
+    @Override
+    public @Nullable BlockEntityDeconstructionTable blockEntity() {
+        return blockEntity;
+    }
+
+    public BlockPos pos() {
+        return pos;
+    }
+
+    @Override
+    public boolean stillValid(Player player) {
+        return AbstractContainerMenu.stillValid(access, player, TTBlocks.DECONSTRUCTION_TABLE.get());
+    }
+
+    @Override
+    public ItemStack quickMoveStack(Player player, int slotIndex) {
+        return quickMoveBetween(slotIndex, TABLE_SLOTS, stack -> true);
+    }
+}
+
+Reviewing item handler patterns in the decon code.
+
+bash
+
+cd /home/claude/work/thaum/Thaumaturge-1.21.1/src/main/java/com/leclowndu93150/thaumaturge && sed -n 80,200p content/research/decon/BlockEntityDeconstructionTable.java; echo -----MENUBASE; cat content/menu/AbstractTTMenu.java | sed -n 1,140p; cat content/menu/BlockMenu.java
+
+Output
+
+        if (--table.breakTime <= 0) {
+            table.breakTime = BREAK_TIME_TICKS;
+            table.breakItem(level, pos);
+        }
+    }
+
+    private boolean canBreak() {
+        if (resultAspect != null) {
+            return false;
+        }
+        ItemStack input = inventory.getStackInSlot(SLOT_INPUT);
+        return !input.isEmpty() && !AspectIndexAccess.index().of(input).isEmpty();
+    }
+
+    private void breakItem(Level level, BlockPos pos) {
+        ItemStack input = inventory.getStackInSlot(SLOT_INPUT).copy();
+        if (input.isEmpty()) {
+            return;
+        }
+        AspectList primals = AspectPrimals.reduce(AspectIndexAccess.index().of(input.copyWithCount(1)));
+        if (!primals.isEmpty() && level.getRandom().nextInt(YIELD_ROLL) < primals.totalAmount()) {
+            List<Holder<IAspect>> types = List.copyOf(primals.aspects());
+            Holder<IAspect> picked = types.get(level.getRandom().nextInt(types.size()));
+            resultAspect = AspectPools.idOf(picked);
+        }
+        input.shrink(1);
+        inventory.setStackInSlot(SLOT_INPUT, input.isEmpty() ? ItemStack.EMPTY : input);
+        level.playSound(
+                null,
+                pos,
+                SoundEvents.WOOD_HIT,
+                SoundSource.BLOCKS,
+                0.3F,
+                0.9F + level.getRandom().nextFloat() * 0.2F);
+        setChanged();
+        syncToClient();
+    }
+
+    public void collect(ServerPlayer player) {
+        if (resultAspect == null || getLevel() == null) {
+            return;
+        }
+        HolderLookup.RegistryLookup<IAspect> lookup = player.registryAccess().lookupOrThrow(IAspect.REGISTRY_KEY);
+        ResourceLocation collected = resultAspect;
+        lookup.get(ResourceKey.create(IAspect.REGISTRY_KEY, collected)).ifPresent(holder -> {
+            AspectPools.grant(player, holder, 1);
+            resultAspect = null;
+            setChanged();
+            syncToClient();
+        });
+    }
+
+    public void dropContents(Level level, BlockPos pos) {
+        SimpleContainer container = new SimpleContainer(1);
+        ItemStack stack = inventory.getStackInSlot(SLOT_INPUT);
+        if (!stack.isEmpty()) {
+            container.setItem(0, stack.copy());
+        }
+        Containers.dropContents(level, pos, container);
+    }
+
+    @Override
+    protected void loadAdditional(CompoundTag input, HolderLookup.Provider registries) {
+        super.loadAdditional(input, registries);
+        inventory.deserializeNBT(registries, input.getCompound("inventory"));
+        resultAspect = TTNbt.read(input, "result_aspect", LegacyIds.IDENTIFIER_CODEC, registries)
+                .orElse(null);
+        breakTime = input.contains("break_time") ? input.getInt("break_time") : BREAK_TIME_TICKS;
+    }
+
+    @Override
+    protected void saveAdditional(CompoundTag output, HolderLookup.Provider registries) {
+        super.saveAdditional(output, registries);
+        output.put("inventory", inventory.serializeNBT(registries));
+        if (resultAspect != null) {
+            TTNbt.store(output, "result_aspect", ResourceLocation.CODEC, registries, resultAspect);
+        }
+        output.putInt("break_time", breakTime);
+    }
+
+    private final class TableInventory extends ItemStackHandler {
+        TableInventory() {
+            super(NonNullList.withSize(1, ItemStack.EMPTY));
+        }
+
+        @Override
+        protected void onContentsChanged(int index) {
+            setChanged();
+            syncToClient();
+        }
+
+        @Override
+        public boolean isItemValid(int index, ItemStack resource) {
+            return !AspectIndexAccess.index().of(resource).isEmpty();
+        }
+    }
+}
+-----MENUBASE
+package com.leclowndu93150.thaumaturge.content.menu;
+
+import java.util.function.Predicate;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.MenuType;
+import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.item.ItemStack;
+import org.jspecify.annotations.Nullable;
+
+public abstract class AbstractTTMenu extends AbstractContainerMenu {
+    protected AbstractTTMenu(@Nullable MenuType<?> type, int containerId) {
+        super(type, containerId);
+    }
+
+    protected final ItemStack quickMoveBetween(int index, int machineSlots, Predicate<ItemStack> machineAccepts) {
+        Slot slot = slots.get(index);
+        if (!slot.hasItem()) {
+            return ItemStack.EMPTY;
+        }
+        ItemStack moved = slot.getItem();
+        ItemStack original = moved.copy();
+        if (index < machineSlots) {
+            if (!moveItemStackTo(moved, machineSlots, slots.size(), true)) {
+                return ItemStack.EMPTY;
+            }
+        } else if (!machineAccepts.test(moved) || !moveItemStackTo(moved, 0, machineSlots, false)) {
+            return ItemStack.EMPTY;
+        }
+        if (moved.isEmpty()) {
+            slot.setByPlayer(ItemStack.EMPTY);
+        } else {
+            slot.setChanged();
+        }
+        return original;
+    }
+
+    protected final void addInventoryExtendedSlots(Inventory inventory, int x, int y) {
+        for (int row = 0; row < 3; row++) {
+            for (int column = 0; column < 9; column++) {
+                addSlot(new Slot(inventory, column + row * 9 + 9, x + column * 18, y + row * 18));
+            }
+        }
+    }
+
+    protected final void addInventoryHotbarSlots(Inventory inventory, int x, int y) {
+        for (int column = 0; column < 9; column++) {
+            addSlot(new Slot(inventory, column, x + column * 18, y));
+        }
+    }
+
+    protected final void addStandardInventorySlots(Inventory inventory, int x, int y) {
+        addInventoryExtendedSlots(inventory, x, y);
+        addInventoryHotbarSlots(inventory, x, y + 58);
+    }
+}
+package com.leclowndu93150.thaumaturge.content.menu;
+
+import net.minecraft.world.level.block.entity.BlockEntity;
+import org.jspecify.annotations.Nullable;
+
+public interface BlockMenu<B extends BlockEntity> {
+    @Nullable
+    B blockEntity();
+}
+
+
+Checking whether the menu needs its own type.
+
+Checking how the menu screen is registered.
+
+bash
+
+cd /home/claude/work/thaum/Thaumaturge-1.21.1/src/main/java/com/leclowndu93150/thaumaturge && grep -rln "MenuDeconstructionTable" client | head; f=$(grep -rln "class .*DeconstructionTableScreen\|MenuDeconstructionTable>" client | head -1); echo $f; sed -n 1,140p $f; grep -rn "DECONSTRUCTION_TABLE" client --include=*.java | head -5
+
+Output
+
+client/screen/research/DeconstructionTableScreen.java
+client/screen/research/DeconstructionTableScreen.java
+package com.leclowndu93150.thaumaturge.client.screen.research;
+
+import com.leclowndu93150.thaumaturge.TTIds;
+import com.leclowndu93150.thaumaturge.api.aspect.AspectComponents;
+import com.leclowndu93150.thaumaturge.api.aspect.IAspect;
+import com.leclowndu93150.thaumaturge.client.render.aspect.AspectTagRenderer;
+import com.leclowndu93150.thaumaturge.client.screen.AbstractTTContainerScreen;
+import com.leclowndu93150.thaumaturge.client.screen.tooltip.DeferredTooltip;
+import com.leclowndu93150.thaumaturge.content.research.decon.BlockEntityDeconstructionTable;
+import com.leclowndu93150.thaumaturge.content.research.decon.MenuDeconstructionTable;
+import com.leclowndu93150.thaumaturge.network.ServerboundDeconCollectPayload;
+import com.leclowndu93150.thaumaturge.registry.TTSounds;
+import java.util.List;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.resources.sounds.SimpleSoundInstance;
+import net.minecraft.core.Holder;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.entity.player.Inventory;
+import net.neoforged.neoforge.network.PacketDistributor;
+import org.jspecify.annotations.Nullable;
+
+public final class DeconstructionTableScreen extends AbstractTTContainerScreen<MenuDeconstructionTable> {
+    private static final ResourceLocation TEXTURE = TTIds.rl("textures/gui/gui_decontable.png");
+
+    private static final int GUI_W = 176;
+    private static final int GUI_H = 166;
+    private static final int BAR_X = 93;
+    private static final int BAR_Y = 15;
+    private static final int BAR_U = 176;
+    private static final int BAR_W = 9;
+    private static final int BAR_MAX_H = 46;
+    private static final int RESULT_X = 63;
+    private static final int RESULT_Y = 47;
+    private static final int RESULT_SIZE = 16;
+
+    public DeconstructionTableScreen(MenuDeconstructionTable menu, Inventory inventory, Component title) {
+        super(menu, inventory, title, TEXTURE, GUI_W, GUI_H);
+    }
+
+    @Override
+    protected void renderLabels(GuiGraphics graphics, int mouseX, int mouseY) {}
+
+    @Override
+    public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        super.render(graphics, mouseX, mouseY, partialTick);
+        DeferredTooltip.render(graphics, font);
+    }
+
+    @Override
+    protected void renderBackgroundOverlay(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        BlockEntityDeconstructionTable table = menu.blockEntity();
+        if (table == null) {
+            return;
+        }
+        int fill = BAR_MAX_H - menu.breakTime() * BAR_MAX_H / BlockEntityDeconstructionTable.BREAK_TIME_TICKS;
+        fill = Math.max(0, Math.min(BAR_MAX_H, fill));
+        if (fill > 0) {
+            graphics.blit(
+                    TEXTURE,
+                    leftPos + BAR_X,
+                    topPos + BAR_Y + BAR_MAX_H - fill,
+                    (float) BAR_U,
+                    (float) (BAR_MAX_H - fill),
+                    BAR_W,
+                    fill,
+                    256,
+                    256);
+        }
+        Holder<IAspect> result = resultHolder(table);
+        if (result != null) {
+            AspectTagRenderer.render(graphics, font, leftPos + RESULT_X, topPos + RESULT_Y, result, 1);
+            if (mouseX >= leftPos + RESULT_X
+                    && mouseX < leftPos + RESULT_X + RESULT_SIZE
+                    && mouseY >= topPos + RESULT_Y
+                    && mouseY < topPos + RESULT_Y + RESULT_SIZE) {
+                DeferredTooltip.set(
+                        List.of(
+                                AspectComponents.name(result),
+                                Component.translatable("gui.thaumaturge.deconstruction_table.collect")),
+                        mouseX,
+                        mouseY);
+            }
+        }
+    }
+
+    private @Nullable Holder<IAspect> resultHolder(BlockEntityDeconstructionTable table) {
+        ResourceLocation id = table.resultAspect();
+        if (id == null || minecraft == null || minecraft.level == null) {
+            return null;
+        }
+        return minecraft
+                .level
+                .registryAccess()
+                .lookupOrThrow(IAspect.REGISTRY_KEY)
+                .get(ResourceKey.create(IAspect.REGISTRY_KEY, id))
+                .map(reference -> (Holder<IAspect>) reference)
+                .orElse(null);
+    }
+
+    @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (button == 0) {
+            BlockEntityDeconstructionTable table = menu.blockEntity();
+            if (table != null
+                    && table.resultAspect() != null
+                    && mouseX >= leftPos + RESULT_X
+                    && mouseX < leftPos + RESULT_X + RESULT_SIZE
+                    && mouseY >= topPos + RESULT_Y
+                    && mouseY < topPos + RESULT_Y + RESULT_SIZE) {
+                PacketDistributor.sendToServer(new ServerboundDeconCollectPayload(menu.pos()));
+                if (minecraft != null && minecraft.player != null) {
+                    minecraft.getSoundManager().play(SimpleSoundInstance.forUI(TTSounds.HHON.get(), 1.0F, 0.3F));
+                }
+                return true;
+            }
+        }
+        return super.mouseClicked(mouseX, mouseY, button);
+    }
+}
+client/extensions/TTItemRenderExtensions.java:41:        register(event, DeconTableItemSpecialRenderer::new, TTItems.DECONSTRUCTION_TABLE);
+client/model/DeconTableItemSpecialRenderer.java:32:                Minecraft.getInstance().getEntityModels().bakeLayer(TTModelLayers.DECONSTRUCTION_TABLE));
+client/render/blockentity/TTBlockEntityRenderers.java:49:        event.registerBlockEntityRenderer(TTBlockEntities.DECONSTRUCTION_TABLE.get(), DeconstructionTableRenderer::new);
+client/render/blockentity/DeconstructionTableRenderer.java:57:        this.model = new DeconTableModel(context.bakeLayer(TTModelLayers.DECONSTRUCTION_TABLE));
+client/screen/TTMenuScreens.java:30:        event.register(TTMenus.DECONSTRUCTION_TABLE.get(), DeconstructionTableScreen::new);
+
+
+Weighing a custom texture against extending vanilla screens.
+
+Checking the container class and testing a generated GUI texture.
+
+Laying out the GUI texture's slots and bars.
+
+Specifying the machine's job logic and cost scaling.
+
+Settling the duplication guard for empty scaled costs.
+
+Reviewing the render and block setup.
+
+Checking how the block entity gets caster interactions.
+
+Planning the registries, block entity, and menu classes.
+
+Defining the sync data and menu slot rules.
+
+Specifying the item slot's insert and extract limits.
+
+Specifying the output slots and job record.
+
+Defining the config values and seeding the item blacklist.
+
+Wiring the block's caster and GUI interactions.
+
+Checking the caster dispatch and screen base before coding
+
+bash
+
+cd /home/claude/work/thaum/Thaumaturge-1.21.1/src/main/java/com/leclowndu93150/thaumaturge && grep -rn "IInteractWithCaster" --include=*.java . | grep -v "implements\|^./api/casters/IInteractWithCaster" | head -8; echo ----; sed -n 1,200p client/screen/AbstractTTContainerScreen.java | head -90; echo ----TABS; grep -rn "INFUSION_MATRIX" registry/*Tab* 2>/dev/null | head -3; ls registry | grep -i tab; python3 -c "import PIL; print('PIL', PIL.__version__)"
+
+Output
+
+./api/casters/CasterBlockAction.java:11: * block, after targets that implement {@link IInteractWithCaster} and before any other caster behaviour for the click.
+./content/infusion/BlockEntityInfusionMatrix.java:5:import com.leclowndu93150.thaumaturge.api.casters.IInteractWithCaster;
+./content/eldritch/altar/BlockEldritchAltar.java:3:import com.leclowndu93150.thaumaturge.api.casters.IInteractWithCaster;
+./content/essentia/tube/BlockEntityTubeBuffer.java:7:import com.leclowndu93150.thaumaturge.api.casters.IInteractWithCaster;
+./content/essentia/tube/BlockEntityTube.java:5:import com.leclowndu93150.thaumaturge.api.casters.IInteractWithCaster;
+./content/essentia/reservoir/BlockEssentiaReservoir.java:3:import com.leclowndu93150.thaumaturge.api.casters.IInteractWithCaster;
+./content/wands/ItemWand.java:11:import com.leclowndu93150.thaumaturge.api.casters.IInteractWithCaster;
+./content/wands/ItemWand.java:211:        if (state.getBlock() instanceof IInteractWithCaster target
+----
+package com.leclowndu93150.thaumaturge.client.screen;
+
+import com.leclowndu93150.thaumaturge.client.render.GuiBlend;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.Slot;
+import org.lwjgl.glfw.GLFW;
+
+public abstract class AbstractTTContainerScreen<T extends AbstractContainerMenu> extends AbstractContainerScreen<T> {
+    private final ResourceLocation background;
+    private final int backgroundWidth;
+    private final int backgroundHeight;
+    private final int backgroundTextureWidth;
+    private final int backgroundTextureHeight;
+
+    protected AbstractTTContainerScreen(
+            T menu,
+            Inventory inventory,
+            Component title,
+            ResourceLocation background,
+            int imageWidth,
+            int imageHeight) {
+        this(menu, inventory, title, background, imageWidth, imageHeight, 256, 256);
+    }
+
+    protected AbstractTTContainerScreen(
+            T menu,
+            Inventory inventory,
+            Component title,
+            ResourceLocation background,
+            int imageWidth,
+            int imageHeight,
+            int textureWidth,
+            int textureHeight) {
+        super(menu, inventory, title);
+        this.imageWidth = imageWidth;
+        this.imageHeight = imageHeight;
+        this.background = background;
+        this.backgroundWidth = imageWidth;
+        this.backgroundHeight = imageHeight;
+        this.backgroundTextureWidth = textureWidth;
+        this.backgroundTextureHeight = textureHeight;
+    }
+
+    @Override
+    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (keyCode != GLFW.GLFW_KEY_ESCAPE && getFocused() instanceof EditBox field && field.canConsumeInput()) {
+            field.keyPressed(keyCode, scanCode, modifiers);
+            return true;
+        }
+        return super.keyPressed(keyCode, scanCode, modifiers);
+    }
+
+    @Override
+    public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        super.render(graphics, mouseX, mouseY, partialTick);
+        if (hoveredSlot != null && hoveredSlot.hasItem()) {
+            renderSlotTooltip(graphics, hoveredSlot, mouseX, mouseY);
+        }
+    }
+
+    protected void renderSlotTooltip(GuiGraphics graphics, Slot slot, int mouseX, int mouseY) {
+        graphics.renderTooltip(font, slot.getItem(), mouseX, mouseY);
+    }
+
+    @Override
+    protected void renderBg(GuiGraphics graphics, float partialTick, int mouseX, int mouseY) {
+        GuiBlend.withAlphaBlend(graphics, () -> {
+            renderBackgroundTexture(graphics);
+            renderBackgroundOverlay(graphics, mouseX, mouseY, partialTick);
+        });
+    }
+
+    protected void renderBackgroundTexture(GuiGraphics graphics) {
+        graphics.blit(
+                background,
+                leftPos,
+                topPos,
+                0.0F,
+                0.0F,
+                backgroundWidth,
+                backgroundHeight,
+                backgroundTextureWidth,
+                backgroundTextureHeight);
+    }
+----TABS
+registry/TTCreativeTabs.java:204:                        output.accept(TTItems.INFUSION_MATRIX.get());
+TTCreativeTabs.java
+TTInstabilityEffects.java
+TTLootTables.java
+PIL 13.0.0
+
+Checking which block interface the wand uses.
+Checking the wand's dispatch against the matrix's block entity
+
+bash
+
+cd /home/claude/work/thaum/Thaumaturge-1.21.1/src/main/java/com/leclowndu93150/thaumaturge && sed -n 195,245p content/wands/ItemWand.java; cat api/casters/IInteractWithCaster.java | sed -n 1,40p; grep -rn "IInteractWithCaster" content/wands content/casters api/casters 2>/dev/null | grep -v "^content/wands/ItemWand.java:\(11\)" | head
+
+Output
+
+            }
+        }
+        return null;
+    }
+
+    @Override
+    public InteractionResult onItemUseFirst(ItemStack stack, UseOnContext context) {
+        Level level = context.getLevel();
+        Player player = context.getPlayer();
+        if (player == null) {
+            return InteractionResult.PASS;
+        }
+        BlockPos pos = context.getClickedPos();
+        Direction side = context.getClickedFace();
+        InteractionHand hand = context.getHand();
+        BlockState state = level.getBlockState(pos);
+        if (state.getBlock() instanceof IInteractWithCaster target
+                && target.onCasterRightClick(level, stack, player, pos, side, hand)) {
+            return InteractionResult.SUCCESS;
+        }
+        BlockEntity blockEntity = level.getBlockEntity(pos);
+        if (blockEntity instanceof IInteractWithCaster target
+                && target.onCasterRightClick(level, stack, player, pos, side, hand)) {
+            return InteractionResult.SUCCESS;
+        }
+        if (CasterBlockActions.hasAction(state)
+                && CasterBlockActions.dispatch(new CasterBlockUse(level, stack, player, pos, side, state))) {
+            return InteractionResult.SUCCESS;
+        }
+        ItemStack focusStack = socketedFocus(stack);
+        if (!focusStack.isEmpty() && player.isShiftKeyDown() && blockEntity == null) {
+            if (pickerFocus(focusStack, level)) {
+                if (!level.isClientSide()) {
+                    if (!state.isAir()) {
+                        stack.set(TTDataComponents.PICKED_BLOCK.get(), state);
+                    }
+                    return InteractionResult.SUCCESS;
+                }
+                player.swing(hand);
+                return InteractionResult.SUCCESS;
+            }
+        }
+        return InteractionResult.PASS;
+    }
+
+    private @Nullable AreaPreviewer architectElement(ItemStack stack, Level level) {
+        return behaviour(socketedFocus(stack), level, AreaPreviewer.class);
+    }
+
+    @Override
+    public @Nullable HitResult traceAnchor(ItemStack stack, Level level, LivingEntity holder) {
+package com.leclowndu93150.thaumaturge.api.casters;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+
+/**
+ * Implemented by blocks, block entities, or items that react when right-clicked with an
+ * {@link ICaster} item, before normal caster behavior runs.
+ *
+ * @since 1.0.0
+ */
+public interface IInteractWithCaster {
+    /**
+     * Called when a caster item right-clicks this target.
+     *
+     * @param level       the level the interaction happens in
+     * @param casterStack the caster stack used
+     * @param player      the interacting player
+     * @param pos         the clicked position
+     * @param side        the clicked face
+     * @param hand        the hand holding the caster
+     * @return true to consume the interaction and suppress default caster behavior
+     */
+    boolean onCasterRightClick(
+            Level level, ItemStack casterStack, Player player, BlockPos pos, Direction side, InteractionHand hand);
+}
+content/wands/ItemWand.java:211:        if (state.getBlock() instanceof IInteractWithCaster target
+content/wands/ItemWand.java:216:        if (blockEntity instanceof IInteractWithCaster target
+api/casters/IInteractWithCaster.java:16:public interface IInteractWithCaster {
+api/casters/CasterBlockAction.java:11: * block, after targets that implement {@link IInteractWithCaster} and before any other caster behaviour for the click.
+
+Checking which item types the wand handler covers.
+Checking the addon wrapper pattern and BlockEntityType visibility
+
+bash
+
+cd /home/claude/work/upd/addon2/addon && sed -n 1,140p src/main/java/com/example/thaumaturgesolver/decon/DeconAutomation.java; echo ----TAB; cd /home/claude/work/thaum/Thaumaturge-1.21.1/src/main/java/com/leclowndu93150/thaumaturge && sed -n 1,40p registry/TTCreativeTabs.java | grep -n "DeferredRegister\|TABS\|class" ; grep -n "DeferredHolder<CreativeModeTab" registry/TTCreativeTabs.java | head; sed -n 196,208p registry/TTCreativeTabs.java; echo ----BET; grep -n "BlockEntityType(" /home/claude/work/mc/minecraft_decompiled/net/sourcecode/world/level/block/entity/BlockEntityType.java
+
+Output
+
+package com.example.thaumaturgesolver.decon;
+
+import com.example.thaumaturgesolver.CommonConfig;
+import com.leclowndu93150.thaumaturge.content.research.decon.BlockEntityDeconstructionTable;
+import com.leclowndu93150.thaumaturge.registry.TTBlockEntities;
+import com.leclowndu93150.thaumaturge.registry.TTBlocks;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.neoforge.capabilities.Capabilities;
+import net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent;
+import net.neoforged.neoforge.event.level.BlockEvent;
+import net.neoforged.neoforge.event.tick.LevelTickEvent;
+import net.neoforged.neoforge.items.IItemHandler;
+
+/**
+ * Gives the Deconstruction Table an item handler so hoppers and pipes can feed it. Thaumaturge registers none for
+ * this block, so this adds a capability rather than replacing one.
+ */
+public final class DeconAutomation {
+    private DeconAutomation() {}
+
+    public static void registerCapabilities(RegisterCapabilitiesEvent event) {
+        event.registerBlockEntity(
+                Capabilities.ItemHandler.BLOCK,
+                TTBlockEntities.DECONSTRUCTION_TABLE.get(),
+                (table, side) -> CommonConfig.DECON_HOPPER_INPUT.get() ? new InsertOnly(table.items()) : null);
+    }
+
+    /** Remember who placed a Deconstruction Table. */
+    public static void onPlace(BlockEvent.EntityPlaceEvent event) {
+        if (!(event.getLevel() instanceof ServerLevel level) || !(event.getEntity() instanceof ServerPlayer player)) {
+            return;
+        }
+        if (event.getPlacedBlock().is(TTBlocks.DECONSTRUCTION_TABLE.get())) {
+            DeconOwners.get(level).set(event.getPos(), player.getUUID());
+        }
+    }
+
+    /** Hand every finished result to its table's owner so the table never stalls waiting for a click. */
+    public static void onLevelTick(LevelTickEvent.Post event) {
+        if (!(event.getLevel() instanceof ServerLevel level) || !CommonConfig.DECON_AUTO_COLLECT.get()) {
+            return;
+        }
+        if (level.getGameTime() % CommonConfig.DECON_POLL_TICKS.get() != 0) {
+            return;
+        }
+        DeconOwners owners = DeconOwners.get(level);
+        for (var entry : owners.snapshot()) {
+            BlockPos pos = entry.getKey();
+            if (!level.hasChunkAt(pos)) {
+                continue; // unloaded: leave it alone until it loads again
+            }
+            if (!(level.getBlockEntity(pos) instanceof BlockEntityDeconstructionTable table)) {
+                owners.remove(pos); // the table is gone
+                continue;
+            }
+            if (table.resultAspect() == null) {
+                continue;
+            }
+            ServerPlayer owner = level.getServer().getPlayerList().getPlayer(entry.getValue());
+            if (owner != null) {
+                table.collect(owner);
+            }
+        }
+    }
+
+    /** Wraps the table's own input slot (so its aspect-item check still applies) but refuses all extraction. */
+    private record InsertOnly(IItemHandler inner) implements IItemHandler {
+        @Override
+        public int getSlots() {
+            return inner.getSlots();
+        }
+
+        @Override
+        public ItemStack getStackInSlot(int slot) {
+            return inner.getStackInSlot(slot);
+        }
+
+        @Override
+        public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+            return inner.insertItem(slot, stack, simulate);
+        }
+
+        @Override
+        public ItemStack extractItem(int slot, int amount, boolean simulate) {
+            return ItemStack.EMPTY;
+        }
+
+        @Override
+        public int getSlotLimit(int slot) {
+            return inner.getSlotLimit(slot);
+        }
+
+        @Override
+        public boolean isItemValid(int slot, ItemStack stack) {
+            return inner.isItemValid(slot, stack);
+        }
+    }
+}
+----TAB
+29:import net.neoforged.neoforge.registries.DeferredRegister;
+31:public final class TTCreativeTabs {
+32:    public static final DeferredRegister<CreativeModeTab> CREATIVE_MODE_TABS =
+33:            DeferredRegister.create(Registries.CREATIVE_MODE_TAB, TTIds.MODID);
+35:    public static final DeferredHolder<CreativeModeTab, CreativeModeTab> THAUMATURGE = CREATIVE_MODE_TABS.register(
+35:    public static final DeferredHolder<CreativeModeTab, CreativeModeTab> THAUMATURGE = CREATIVE_MODE_TABS.register(
+                        output.accept(TTItems.MECHANISM_COMPLEX.get());
+                        output.accept(TTItems.MORPHIC_RESONATOR.get());
+                        output.accept(TTItems.VOID_SEED.get());
+                        output.accept(TTItems.CAUSALITY_COLLAPSER.get());
+                        output.accept(TTItems.PRIMORDIAL_PEARL.get());
+
+                        output.accept(TTItems.INFERNAL_FURNACE.get());
+                        output.accept(TTItems.THAUMATORIUM.get());
+                        output.accept(TTItems.INFUSION_MATRIX.get());
+                        output.accept(TTItems.ARCANE_GRINDSTONE.get());
+                        output.accept(TTItems.PEDESTAL_ARCANE.get());
+                        output.accept(TTItems.PEDESTAL_ANCIENT.get());
+                        output.accept(TTItems.PEDESTAL_ELDRITCH.get());
+----BET
+290:    public BlockEntityType(BlockEntityType.BlockEntitySupplier<? extends T> factory, Set<Block> validBlocks, Type<?> dataType) {
+
+
+Checking the creative tab registration for the block entity.
+
+Verifying more registry method names and block entity checks.
+
+bash
+
+cd /home/claude/work/upd/addon2/addon/src/main/resources && cat assets/thaumaturge_solver/models/block/demiurgic_matrix.json assets/thaumaturge_solver/models/item/demiurgic_matrix.json assets/thaumaturge_solver/blockstates/demiurgic_matrix.json; python3 -c "
+from PIL import Image
+im=Image.open('assets/thaumaturge_solver/textures/block/demiurgic_matrix.png'); print(im.size, im.mode)"; cat META-INF/neoforge.mods.toml; ls data/thaumaturge_solver/ data/ 2>/dev/null
+
+Output
+
+{
+  "parent": "minecraft:block/cube_all",
+  "render_type": "minecraft:translucent",
+  "textures": {
+    "all": "thaumaturge_solver:block/demiurgic_matrix"
+  }
+}
+{
+  "parent": "thaumaturge_solver:block/demiurgic_matrix"
+}
+{
+  "variants": {
+    "": { "model": "thaumaturge_solver:block/demiurgic_matrix" }
+  }
+}
+(16, 16) RGBA
+modLoader = "javafml"
+loaderVersion = "${loader_version_range}"
+license = "${mod_license}"
+
+[[mods]]
+modId = "${mod_id}"
+version = "${mod_version}"
+displayName = "${mod_name}"
+authors = "${mod_authors}"
+description = '''${mod_description}'''
+
+[[dependencies.${mod_id}]]
+modId = "neoforge"
+type = "required"
+versionRange = "${neo_version_range}"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.${mod_id}]]
+modId = "minecraft"
+type = "required"
+versionRange = "${minecraft_version_range}"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.${mod_id}]]
+modId = "thaumaturge"
+type = "required"
+versionRange = "[1.1.1,)"
+ordering = "AFTER"
+side = "BOTH"
+data/:
+thaumaturge_solver
+
+data/thaumaturge_solver/:
+loot_table
+tags
+
+
+Setting up the matrix package's registry file.
+
+Listing the matrix package's files and their roles.
+
+Defining the archetype validity check and rejection reasons.
+
+Defining the demiurgic job's result and cost records.
+
+Settling how the matrix tick schedules its work.
+
+Tracing how the job drains essentia from sources each cycle.
+
+Checking how the matrix accepts and hands out items.
+
+Settling the matrix's item slots and sided access.
+
+Laying out the menu slots and texture.
+
+Finishing the menu's slot and block details.
+
+Checking the block's rendering and registry setup.
+
+Wiring the matrix into the creative tab and capabilities.
+
+Designing the matrix screen's progress and cost display.
+
+bash
+
+cd /home/claude/work/mc/minecraft_decompiled/net/sourcecode/world/level/block && cat TransparentBlock.java | sed -n 1,40p; grep -n "propagatesSkylightDown\|getShadeBrightness\|getVisualShape" HalfTransparentBlock.java GlassBlock.java TransparentBlock.java 2>/dev/null; grep -n "protected RenderShape getRenderShape" BaseEntityBlock.java; grep -n "createTickerHelper" BaseEntityBlock.java | head -2
+
+Output
+
+package net.minecraft.world.level.block;
+
+import com.mojang.serialization.MapCodec;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.block.state.BlockBehaviour;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
+
+public class TransparentBlock extends HalfTransparentBlock {
+    public static final MapCodec<TransparentBlock> CODEC = simpleCodec(TransparentBlock::new);
+
+    public TransparentBlock(BlockBehaviour.Properties p_309186_) {
+        super(p_309186_);
+    }
+
+    @Override
+    protected MapCodec<? extends TransparentBlock> codec() {
+        return CODEC;
+    }
+
+    @Override
+    protected VoxelShape getVisualShape(BlockState p_309057_, BlockGetter p_308936_, BlockPos p_308956_, CollisionContext p_309006_) {
+        return Shapes.empty();
+    }
+
+    @Override
+    protected float getShadeBrightness(BlockState p_308911_, BlockGetter p_308952_, BlockPos p_308918_) {
+        return 1.0F;
+    }
+
+    @Override
+    protected boolean propagatesSkylightDown(BlockState p_309084_, BlockGetter p_309133_, BlockPos p_309097_) {
+        return true;
+    }
+}
+TransparentBlock.java:25:    protected VoxelShape getVisualShape(BlockState p_309057_, BlockGetter p_308936_, BlockPos p_308956_, CollisionContext p_309006_) {
+TransparentBlock.java:30:    protected float getShadeBrightness(BlockState p_308911_, BlockGetter p_308952_, BlockPos p_308918_) {
+TransparentBlock.java:35:    protected boolean propagatesSkylightDown(BlockState p_309084_, BlockGetter p_309133_, BlockPos p_309097_) {
+26:    protected RenderShape getRenderShape(BlockState state) {
+48:    protected static <E extends BlockEntity, A extends BlockEntity> BlockEntityTicker<A> createTickerHelper(
+
+
+bash
+
+cd /home/claude/work/mc/minecraft_decompiled/net/sourcecode/world/level/block && grep -n "skipRendering" -B1 -A3 HalfTransparentBlock.java
+
+Output
+
+20-    @Override
+21:    protected boolean skipRendering(BlockState state, BlockState adjacentBlockState, Direction side) {
+22:        return adjacentBlockState.is(this) ? true : super.skipRendering(state, adjacentBlockState, side);
+23-    }
+24-}
+
+Writing the matrix package code files.
+
+bash
+
+mkdir -p /home/claude/work/upd/addon2/addon/src/main/java/com/example/thaumaturgesolver/matrix && cd /home/claude/work/upd/addon2/addon/src/main/java/com/example/thaumaturgesolver/matrix && cat > ArchetypeRules.java <<'EOF'
+package com.example.thaumaturgesolver.matrix;
+
+import com.example.thaumaturgesolver.ThaumaturgeSolverMod;
+import com.leclowndu93150.thaumaturge.api.aspect.AspectIndexAccess;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * What may be held as an archetype, the item the Demiurgic Matrix copies.
+ *
+ * <p>An archetype must be a plain item of a kind that has aspects. "Plain" means its stack carries no component
+ * changes (no enchantments, damage, custom names, stored items, potion effects...), because the copy is rebuilt from
+ * the item type alone and would otherwise silently drop or fake that data.
+ */
+public final class ArchetypeRules {
+    public static final TagKey<Item> BLACKLIST = TagKey.create(
+            Registries.ITEM, ResourceLocation.fromNamespaceAndPath(ThaumaturgeSolverMod.MOD_ID, "archetype_blacklist"));
+
+    private static final String KEY_PREFIX = "message.thaumaturge_solver.demiurgic_matrix.";
+
+    private ArchetypeRules() {}
+
+    /** @return the lang key explaining why {@code stack} cannot be an archetype, or {@code null} if it can */
+    public static @Nullable String rejection(ItemStack stack) {
+        if (stack.isEmpty()) {
+            return null;
+        }
+        if (stack.is(BLACKLIST)) {
+            return KEY_PREFIX + "blacklisted";
+        }
+        if (!stack.getComponentsPatch().isEmpty()) {
+            return KEY_PREFIX + "not_pristine";
+        }
+        if (AspectIndexAccess.of(stack).isEmpty()) {
+            return KEY_PREFIX + "no_aspects";
+        }
+        return null;
+    }
+
+    public static boolean isValid(ItemStack stack) {
+        return !stack.isEmpty() && rejection(stack) == null;
+    }
+}
+EOF
+cat > DemiurgicJob.java <<'EOF'
+package com.example.thaumaturgesolver.matrix;
+
+import com.leclowndu93150.thaumaturge.api.aspect.AspectList;
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.codecs.RecordCodecBuilder;
+import net.minecraft.world.item.ItemStack;
+
+/**
+ * One copy being made. Snapshotted when the job starts so that changing the archetype, the altar or the config
+ * mid-job cannot change what was already paid for, and so a reload resumes exactly where it stopped.
+ *
+ * @param result the item that will be produced (default components, count 1)
+ * @param total the full essentia price of this copy
+ * @param owed what is still to be drained; empty means the copy is paid for and only needs an output slot
+ */
+public record DemiurgicJob(ItemStack result, AspectList total, AspectList owed) {
+    public static final Codec<DemiurgicJob> CODEC = RecordCodecBuilder.create(builder -> builder.group(
+                    ItemStack.CODEC.fieldOf("result").forGetter(DemiurgicJob::result),
+                    AspectList.CODEC.fieldOf("total").forGetter(DemiurgicJob::total),
+                    AspectList.CODEC.fieldOf("owed").forGetter(DemiurgicJob::owed))
+            .apply(builder, DemiurgicJob::new));
+
+    public DemiurgicJob withOwed(AspectList remaining) {
+        return new DemiurgicJob(result, total, remaining);
+    }
+
+    public boolean paid() {
+        return owed.isEmpty();
+    }
+
+    /** 0 to 1: how much of the price has been paid. */
+    public float progress() {
+        int all = total.totalAmount();
+        return all <= 0 ? 1.0F : 1.0F - (float) owed.totalAmount() / all;
+    }
+}
+EOF
+echo ok
+
+Output
+
+ok
+
+
+Writing the block entity code.
+
+Writing the block entity class.
+
+Writing the block entity's server tick logic.
+
+Restructuring the idle-check and quote refresh logic.
+
+Checking cost scaling for the demiurgic job.
+
+Checking how drained essentia is returned to the job.
+
+Checking how output slots accept inserted items.
+
+Checking how the archetype slot is guarded.
+
+bash
+
+cd /home/claude/work/upd/addon2/addon/src/main/java/com/example/thaumaturgesolver && python3 - <<'EOF'
+p='CommonConfig.java'; s=open(p).read()
+s=s.replace("    public static final ModConfigSpec.IntValue DECON_POLL_TICKS;","    public static final ModConfigSpec.IntValue DECON_POLL_TICKS;\n    public static final ModConfigSpec.BooleanValue MATRIX_ENABLED;\n    public static final ModConfigSpec.DoubleValue MATRIX_COST_MULTIPLIER;")
+s=s.replace("""        b.pop();
+        SPEC = b.build();""","""        b.pop();
+        b.push("demiurgicMatrix");
+        MATRIX_ENABLED = b.comment(
+                        "Master switch for the Demiurgic Matrix. When off, formed matrices stop working and",
+                        "their GUI says so. Blocks and contents are never removed.")
+                .define("enabled", true);
+        MATRIX_COST_MULTIPLIER = b.comment(
+                        "Multiplies the essentia price of every copy, on top of the altar's own cost modifiers",
+                        "(pillar sets, pedestals, upgrades). Every aspect always costs at least 1.")
+                .defineInRange("costMultiplier", 1.0, 0.05, 100.0);
+        b.pop();
+        SPEC = b.build();""")
+open(p,'w').write(s)
+EOF
+cat > matrix/BlockEntityDemiurgicMatrix.java <<'EOF'
+package com.example.thaumaturgesolver.matrix;
+
+import com.example.thaumaturgesolver.CommonConfig;
+import com.leclowndu93150.thaumaturge.api.aspect.AspectIndexAccess;
+import com.leclowndu93150.thaumaturge.api.aspect.AspectInstance;
+import com.leclowndu93150.thaumaturge.api.aspect.AspectList;
+import com.leclowndu93150.thaumaturge.api.casters.IInteractWithCaster;
+import com.leclowndu93150.thaumaturge.content.blockentity.AbstractSyncedBlockEntity;
+import com.leclowndu93150.thaumaturge.content.infusion.EssentiaSources;
+import com.leclowndu93150.thaumaturge.content.infusion.MatrixEnvironment;
+import com.leclowndu93150.thaumaturge.content.research.pool.AspectPools;
+import com.leclowndu93150.thaumaturge.registry.TTSounds;
+import com.leclowndu93150.thaumaturge.serialization.TTNbt;
+import java.util.HashMap;
+import java.util.Map;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.util.Mth;
+import net.minecraft.world.Containers;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.MenuProvider;
+import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
+import net.neoforged.neoforge.items.IItemHandler;
+import net.neoforged.neoforge.items.ItemStackHandler;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * The working part of the Demiurgic Matrix.
+ *
+ * <p>Holds one archetype item. Once the altar under it is formed, it repeatedly pays the archetype's essentia price
+ * (drained one unit at a time from nearby jars, exactly as the Infusion Matrix does) and then produces one plain copy
+ * into its output slots. The archetype itself is never consumed.
+ */
+public final class BlockEntityDemiurgicMatrix extends AbstractSyncedBlockEntity
+        implements MenuProvider, IInteractWithCaster {
+    public static final int SLOT_ARCHETYPE = 0;
+    public static final int OUTPUT_SLOTS = 4;
+    public static final int SLOT_COUNT = 1 + OUTPUT_SLOTS;
+
+    private static final int IDLE_VALIDATE_INTERVAL = 100;
+    private static final int WORK_VALIDATE_INTERVAL = 20;
+    private static final int RESURVEY_INTERVAL = 100;
+    /** Copied from the Infusion Matrix, where it is private: the cheapest the altar can make a price. */
+    private static final float MIN_COST_MULT = 0.5F;
+
+    private static final Component TITLE = Component.translatable("gui.thaumaturge_solver.demiurgic_matrix.title");
+    private static final String MESSAGE_PREFIX = "message.thaumaturge_solver.demiurgic_matrix.";
+
+    public enum Status {
+        IDLE,
+        WORKING,
+        STARVED,
+        OUTPUT_FULL,
+        PAUSED
+    }
+
+    private final MatrixInventory inventory = new MatrixInventory();
+    private final IItemHandler insertView = new ArchetypeInsertView();
+    private final IItemHandler extractView = new OutputExtractView();
+    /** One per aspect, so a starved aspect's 200 tick retry delay never holds up the others. */
+    private final Map<ResourceLocation, EssentiaSources> sources = new HashMap<>();
+
+    private boolean active;
+    private @Nullable DemiurgicJob job;
+    private AspectList quote = AspectList.EMPTY;
+    private Status status = Status.IDLE;
+    private @Nullable ResourceLocation starved;
+
+    // Server-only working state, rebuilt after a reload.
+    private int count;
+    private @Nullable MatrixEnvironment environment;
+    private boolean checkSurroundings = true;
+
+    public BlockEntityDemiurgicMatrix(BlockPos pos, BlockState state) {
+        super(MatrixRegistry.DEMIURGIC_MATRIX_ENTITY.get(), pos, state);
+    }
+
+    // ---------- state exposed to the menu, screen and automation ----------
+
+    public ItemStackHandler items() {
+        return inventory;
+    }
+
+    public boolean isActive() {
+        return active;
+    }
+
+    /** While a copy is in progress the archetype cannot be swapped, so drained essentia is never wasted. */
+    public boolean isLocked() {
+        return job != null;
+    }
+
+    public @Nullable DemiurgicJob job() {
+        return job;
+    }
+
+    /** The price of one copy: the running job's if there is one, otherwise what the held archetype would cost. */
+    public AspectList price() {
+        return job != null ? job.total() : quote;
+    }
+
+    /** What is still owed for the current copy, or the whole price when nothing is running. */
+    public AspectList owed() {
+        return job != null ? job.owed() : quote;
+    }
+
+    public Status status() {
+        return status;
+    }
+
+    public @Nullable ResourceLocation starvedAspect() {
+        return starved;
+    }
+
+    /** Hoppers and pipes: insert-only on every side except the bottom, extract-only (outputs) on the bottom. */
+    public IItemHandler handlerFor(@Nullable Direction side) {
+        return side == Direction.DOWN ? extractView : insertView;
+    }
+
+    @Override
+    public Component getDisplayName() {
+        return TITLE;
+    }
+
+    @Override
+    public @Nullable AbstractContainerMenu createMenu(int containerId, Inventory playerInventory, Player player) {
+        return new MenuDemiurgicMatrix(containerId, playerInventory, this);
+    }
+
+    // ---------- forming ----------
+
+    @Override
+    public boolean onCasterRightClick(
+            Level level, ItemStack casterStack, Player player, BlockPos pos, Direction side, InteractionHand hand) {
+        if (level instanceof ServerLevel serverLevel && !active) {
+            form(serverLevel, player);
+        }
+        return true;
+    }
+
+    private void form(ServerLevel level, Player player) {
+        if (!MatrixEnvironment.validLocation(level, worldPosition)) {
+            player.displayClientMessage(Component.translatable(MESSAGE_PREFIX + "structure"), true);
+            return;
+        }
+        active = true;
+        checkSurroundings = true;
+        level.playSound(null, worldPosition, TTSounds.CRAFTSTART.get(), SoundSource.BLOCKS, 0.5F, 1.0F);
+        player.displayClientMessage(Component.translatable(MESSAGE_PREFIX + "formed"), true);
+        setChangedAndSync();
+    }
+
+    private void deactivate() {
+        active = false;
+        job = null;
+        starved = null;
+        quote = AspectList.EMPTY;
+        status = Status.IDLE;
+        sources.clear();
+        setChangedAndSync();
+    }
+
+    /** The player opened the GUI: let starved aspects look for essentia again straight away. */
+    public void onOpened() {
+        sources.values().forEach(EssentiaSources::invalidate);
+        checkSurroundings = true;
+    }
+
+    // ---------- the job loop ----------
+
+    public static void serverTick(Level level, BlockPos pos, BlockState state, BlockEntityDemiurgicMatrix matrix) {
+        if (level instanceof ServerLevel serverLevel) {
+            matrix.tickServer(serverLevel);
+        }
+    }
+
+    private void tickServer(ServerLevel level) {
+        count++;
+        if (!active || !CommonConfig.MATRIX_ENABLED.get()) {
+            return;
+        }
+        int validateEvery = job != null ? WORK_VALIDATE_INTERVAL : IDLE_VALIDATE_INTERVAL;
+        if (count % validateEvery == 0 && !MatrixEnvironment.validLocation(level, worldPosition)) {
+            deactivate();
+            return;
+        }
+        ItemStack archetype = inventory.getStackInSlot(SLOT_ARCHETYPE);
+        boolean haveWork = job != null || ArchetypeRules.isValid(archetype);
+        if (!haveWork) {
+            if (!quote.isEmpty()) {
+                quote = AspectList.EMPTY;
+                setChangedAndSync();
+            }
+            setStatus(Status.IDLE);
+            return;
+        }
+        if (level.hasNeighborSignal(worldPosition)) {
+            setStatus(Status.PAUSED);
+            return;
+        }
+        if (count % RESURVEY_INTERVAL == 0) {
+            checkSurroundings = true;
+        }
+        MatrixEnvironment env = environment(level);
+        if (job == null) {
+            refreshQuote(env, archetype);
+        }
+        int delay = Math.max(1, env.cycleTime() / 2);
+        if (count % delay != 0) {
+            return;
+        }
+        if (job == null) {
+            startJob(level, env, archetype);
+        } else if (job.paid()) {
+            finishJob(level);
+        } else {
+            drainOne(level, delay);
+        }
+    }
+
+    private MatrixEnvironment environment(ServerLevel level) {
+        if (environment == null || checkSurroundings) {
+            checkSurroundings = false;
+            environment = MatrixEnvironment.survey(level, worldPosition);
+        }
+        return environment;
+    }
+
+    private void refreshQuote(MatrixEnvironment env, ItemStack archetype) {
+        AspectList fresh = scaledCost(env, AspectIndexAccess.of(archetype));
+        if (!fresh.equals(quote)) {
+            quote = fresh;
+            setChangedAndSync();
+        }
+    }
+
+    /**
+     * The Infusion Matrix's own rule: base price times the altar's cost multiplier (never below 0.5), here also times
+     * the server's config multiplier. Unlike the matrix, an aspect never rounds down to nothing: every aspect costs at
+     * least 1, so a cheap item can never be copied for free.
+     */
+    static AspectList scaledCost(MatrixEnvironment env, AspectList base) {
+        float mult = Math.max(MIN_COST_MULT, env.costMult())
+                * CommonConfig.MATRIX_COST_MULTIPLIER.get().floatValue();
+        AspectList scaled = AspectList.EMPTY;
+        for (AspectInstance entry : base.entries()) {
+            scaled = scaled.add(entry.aspect(), Math.max(1, (int) (entry.amount() * mult)));
+        }
+        return scaled;
+    }
+
+    private void startJob(ServerLevel level, MatrixEnvironment env, ItemStack archetype) {
+        if (!ArchetypeRules.isValid(archetype)) {
+            return;
+        }
+        AspectList cost = scaledCost(env, AspectIndexAccess.of(archetype));
+        job = new DemiurgicJob(new ItemStack(archetype.getItem()), cost, cost);
+        quote = cost;
+        starved = null;
+        sources.clear();
+        level.playSound(null, worldPosition, TTSounds.CRAFTSTART.get(), SoundSource.BLOCKS, 0.5F, 1.0F);
+        status = Status.WORKING;
+        setChangedAndSync();
+    }
+
+    private void drainOne(ServerLevel level, int delay) {
+        for (AspectInstance owed : job.owed().entries()) {
+            EssentiaSources source =
+                    sources.computeIfAbsent(AspectPools.idOf(owed.aspect()), id -> new EssentiaSources(worldPosition));
+            if (source.drain(level, owed.aspect(), owed.amount() > 1 ? delay : 0)) {
+                job = job.withOwed(job.owed().reduce(owed.aspect(), 1));
+                starved = null;
+                status = Status.WORKING;
+                setChangedAndSync();
+                return;
+            }
+        }
+        ResourceLocation first = AspectPools.idOf(job.owed().entries().get(0).aspect());
+        if (!first.equals(starved) || status != Status.STARVED) {
+            starved = first;
+            status = Status.STARVED;
+            setChangedAndSync();
+        }
+    }
+
+    private void finishJob(ServerLevel level) {
+        ItemStack leftover = job.result().copy();
+        for (int slot = 1; slot < SLOT_COUNT && !leftover.isEmpty(); slot++) {
+            leftover = inventory.insertItem(slot, leftover, false);
+        }
+        if (!leftover.isEmpty()) {
+            // Nothing is voided: keep the paid-for copy and try again next cycle.
+            setStatus(Status.OUTPUT_FULL);
+            return;
+        }
+        level.playSound(null, worldPosition, SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.BLOCKS, 0.6F, 1.0F);
+        job = null;
+        starved = null;
+        status = Status.IDLE;
+        checkSurroundings = true;
+        setChangedAndSync();
+    }
+
+    private void setStatus(Status next) {
+        if (status != next) {
+            status = next;
+            setChangedAndSync();
+        }
+    }
+
+    public void dropContents(Level level, BlockPos pos) {
+        SimpleContainer container = new SimpleContainer(SLOT_COUNT);
+        for (int slot = 0; slot < SLOT_COUNT; slot++) {
+            container.setItem(slot, inventory.getStackInSlot(slot).copy());
+        }
+        Containers.dropContents(level, pos, container);
+    }
+
+    // ---------- persistence (also what is synced to clients) ----------
+
+    @Override
+    protected void saveAdditional(CompoundTag output, HolderLookup.Provider registries) {
+        super.saveAdditional(output, registries);
+        output.put("inventory", inventory.serializeNBT(registries));
+        output.putBoolean("active", active);
+        output.putInt("status", status.ordinal());
+        TTNbt.storeNullable(output, "job", DemiurgicJob.CODEC, registries, job);
+        if (!quote.isEmpty()) {
+            TTNbt.store(output, "quote", AspectList.CODEC, registries, quote);
+        }
+        if (starved != null) {
+            output.putString("starved", starved.toString());
+        }
+    }
+
+    @Override
+    protected void loadAdditional(CompoundTag input, HolderLookup.Provider registries) {
+        super.loadAdditional(input, registries);
+        inventory.deserializeNBT(registries, input.getCompound("inventory"));
+        active = input.getBoolean("active");
+        status = Status.values()[Mth.clamp(input.getInt("status"), 0, Status.values().length - 1)];
+        job = TTNbt.read(input, "job", DemiurgicJob.CODEC, registries).orElse(null);
+        quote = TTNbt.read(input, "quote", AspectList.CODEC, registries).orElse(AspectList.EMPTY);
+        starved = input.contains("starved") ? ResourceLocation.tryParse(input.getString("starved")) : null;
+        checkSurroundings = true;
+    }
+
+    // ---------- inventory and its automation views ----------
+
+    private final class MatrixInventory extends ItemStackHandler {
+        MatrixInventory() {
+            super(SLOT_COUNT);
+        }
+
+        @Override
+        public int getSlotLimit(int slot) {
+            return slot == SLOT_ARCHETYPE ? 1 : super.getSlotLimit(slot);
+        }
+
+        @Override
+        public boolean isItemValid(int slot, ItemStack stack) {
+            return slot != SLOT_ARCHETYPE || (job == null && ArchetypeRules.isValid(stack));
+        }
+
+        @Override
+        public ItemStack extractItem(int slot, int amount, boolean simulate) {
+            if (slot == SLOT_ARCHETYPE && job != null) {
+                return ItemStack.EMPTY;
+            }
+            return super.extractItem(slot, amount, simulate);
+        }
+
+        @Override
+        protected void onContentsChanged(int slot) {
+            if (slot == SLOT_ARCHETYPE) {
+                checkSurroundings = true;
+            }
+            setChanged();
+            syncToClient();
+        }
+    }
+
+    /** Everything except the bottom: can only put an archetype into its slot, never take anything out. */
+    private final class ArchetypeInsertView implements IItemHandler {
+        @Override
+        public int getSlots() {
+            return 1;
+        }
+
+        @Override
+        public ItemStack getStackInSlot(int slot) {
+            return slot == 0 ? inventory.getStackInSlot(SLOT_ARCHETYPE) : ItemStack.EMPTY;
+        }
+
+        @Override
+        public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+            return slot == 0 ? inventory.insertItem(SLOT_ARCHETYPE, stack, simulate) : stack;
+        }
+
+        @Override
+        public ItemStack extractItem(int slot, int amount, boolean simulate) {
+            return ItemStack.EMPTY;
+        }
+
+        @Override
+        public int getSlotLimit(int slot) {
+            return 1;
+        }
+
+        @Override
+        public boolean isItemValid(int slot, ItemStack stack) {
+            return slot == 0 && inventory.isItemValid(SLOT_ARCHETYPE, stack);
+        }
+    }
+
+    /** The bottom: can only take finished copies out of the output slots, never put anything in. */
+    private final class OutputExtractView implements IItemHandler {
+        @Override
+        public int getSlots() {
+            return OUTPUT_SLOTS;
+        }
+
+        @Override
+        public ItemStack getStackInSlot(int slot) {
+            return inRange(slot) ? inventory.getStackInSlot(slot + 1) : ItemStack.EMPTY;
+        }
+
+        @Override
+        public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+            return stack;
+        }
+
+        @Override
+        public ItemStack extractItem(int slot, int amount, boolean simulate) {
+            return inRange(slot) ? inventory.extractItem(slot + 1, amount, simulate) : ItemStack.EMPTY;
+        }
+
+        @Override
+        public int getSlotLimit(int slot) {
+            return inRange(slot) ? inventory.getSlotLimit(slot + 1) : 0;
+        }
+
+        @Override
+        public boolean isItemValid(int slot, ItemStack stack) {
+            return false;
+        }
+
+        private static boolean inRange(int slot) {
+            return slot >= 0 && slot < OUTPUT_SLOTS;
+        }
+    }
+}
+EOF
+echo ok
+
+Output
+
+ok

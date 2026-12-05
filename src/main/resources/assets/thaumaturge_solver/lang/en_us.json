@@ -38,5 +38,14 @@
   "key.categories.thaumaturge_solver": "Thaumaturge Research Assistant",
   "key.thaumaturge_solver.toggle": "Show/hide suggested aspects",
   "key.thaumaturge_solver.variant": "Other layout",
-  "key.thaumaturge_solver.place_all": "Place all suggested aspects"
+  "key.thaumaturge_solver.place_all": "Place all suggested aspects",
+  "block.thaumaturge_solver.tesseract": "Tesseract",
+  "gui.thaumaturge_solver.vat.title": "Tesseract",
+  "message.thaumaturge_solver.vat.structure": "The Tesseract needs a pedestal two blocks below it and a pillar beside that pedestal at each corner.",
+  "message.thaumaturge_solver.vat.no_aspects": "That item has no aspects, so it cannot be a template.",
+  "message.thaumaturge_solver.vat.blacklisted": "That item cannot be duplicated.",
+  "message.thaumaturge_solver.vat.starved": "The vat is starved of %s essentia.",
+  "message.thaumaturge_solver.vat.formed": "The Tesseract hums into alignment.",
+  "message.thaumaturge_solver.vat.not_formed": "The Tesseract is dormant. Use a wand on it to form the altar.",
+  "message.thaumaturge_solver.vat.not_pristine": "Only unmodified items can be a template."
 }

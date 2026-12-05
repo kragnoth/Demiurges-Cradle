@@ -1,3 +1,5 @@
+> Status, known limits and next ideas are in PROGRESS.md. Build fixes are in BUILD-NOTES.md.
+
 # Thaumaturge Research Assistant (addon)
 
 Client-side addon for **Thaumaturge (NeoForge 1.21.1)** that solves research notes live on the research table.
@@ -40,7 +42,7 @@ ghosts; "Other layout" and "Place all" are unbound by default.
 - These read two private bits of Thaumaturge by reflection. If a Thaumaturge update changes them, the hints log one
   warning and disable themselves; nothing else is affected.
 
-## Deconstruction Table automation (in progress)
+## Deconstruction Table automation
 
 Findings from the Thaumaturge source: the table has no automation. Each break leaves one pending result aspect that
 a player must click to collect (it goes to the clicker's personal pool), and the table stops until then. It has no
@@ -51,10 +53,16 @@ item handler, records no owner, and has no jar output. Jars hold essentia, a sep
 - **Step 2 (done):** the placer is saved per world; every `pollTicks` ticks each loaded table with a finished result
   is collected into that player's pool. Needs the owner online; tables placed before install have no owner and still
   need a click. Config: `autoCollect`, `pollTicks`. A table moved by a piston loses its owner.
-- **Step 3 (optional):** push results into an adjacent essentia jar instead.
+- **Step 3 (optional, not built):** push results into an adjacent essentia jar instead.
 
 ## Container contents tooltip
 
 Hovering a shulker box, bundle, or backpack-style item (anything exposing an item handler) adds a "Contents hold:"
 aspect row with the combined aspects of everything inside, nested containers included (3 levels, 600 stacks max).
 Shown by the same shift/always rule as Thaumaturge's own aspect row. Config: `containerContentsTooltip`.
+
+## Planned: Construction Vat
+
+A designed-but-unbuilt feature: an Infusion Matrix altar with a Tesseract block on top that holds a template item and
+duplicates it using essentia from nearby jars. See `VAT-DESIGN.md`. Its assets already ship in the jar but the block is
+not registered yet, so nothing appears in game.
