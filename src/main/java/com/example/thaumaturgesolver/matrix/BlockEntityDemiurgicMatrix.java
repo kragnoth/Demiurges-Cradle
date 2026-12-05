@@ -82,7 +82,8 @@ public final class BlockEntityDemiurgicMatrix extends AbstractSyncedBlockEntity 
         WORKING,
         STARVED,
         OUTPUT_FULL,
-        PAUSED
+        /** Held off by the redstone mode; any unfinished copy is kept and resumes when the mode allows it. */
+        STOPPED
     }
 
     /**
@@ -93,6 +94,11 @@ public final class BlockEntityDemiurgicMatrix extends AbstractSyncedBlockEntity 
         @Override
         protected void onContentsChanged(int slot) {
             if (level != null) {
+                if (slot == ARCHETYPE && job != null && !running && !level.isClientSide) {
+                    // Swapping the archetype of a stopped matrix abandons its unfinished copy (paid essentia is lost).
+                    job = null;
+                    starved = null;
+                }
                 setChangedAndSync();
             }
         }
@@ -122,6 +128,11 @@ public final class BlockEntityDemiurgicMatrix extends AbstractSyncedBlockEntity 
 
     // Server-only working state, rebuilt after a reload.
     private int count;
+    /** The effective on/off switch, derived from the redstone mode. Nothing is copied unless this is true. */
+    private boolean running;
+    /** Last seen redstone state, so a rising edge can be told apart; saved so a reload is not mistaken for one. */
+    private boolean powered;
+    private RedstoneMode redstoneMode = RedstoneMode.IGNORED;
     /** Game time of the last instability side effect; not saved, so a reload resets the cooldown. */
     private long lastEventTick = -1L;
     private @Nullable MatrixEnvironment environment;
@@ -168,7 +179,7 @@ public final class BlockEntityDemiurgicMatrix extends AbstractSyncedBlockEntity 
                 case WORKING -> 9.0F;
                 case IDLE -> 2.0F;
                 case STARVED -> 1.5F;
-                case OUTPUT_FULL, PAUSED -> 0.5F;
+                case OUTPUT_FULL, STOPPED -> 0.5F;
             };
         }
         spinSpeed += (target - spinSpeed) * 0.04F;
@@ -181,7 +192,39 @@ public final class BlockEntityDemiurgicMatrix extends AbstractSyncedBlockEntity 
 
     /** While a copy is in progress the archetype cannot be swapped, so drained essentia is never wasted. */
     public boolean isLocked() {
-        return job != null;
+        return job != null && running;
+    }
+
+    public boolean isRunning() {
+        return running;
+    }
+
+    public RedstoneMode redstoneMode() {
+        return redstoneMode;
+    }
+
+    /** Server side, from the GUI button: step to the next redstone mode and apply it straight away. */
+    public void cycleRedstoneMode() {
+        if (level == null || level.isClientSide) {
+            return;
+        }
+        redstoneMode = redstoneMode.next();
+        if (redstoneMode == RedstoneMode.PULSE) {
+            running = false; // entering pulse mode disarms it; it waits for the next rising signal
+        }
+        applyRedstone(false);
+        setChangedAndSync();
+    }
+
+    /** Works out whether the matrix should be running from its mode and the current signal. */
+    private void applyRedstone(boolean rising) {
+        boolean target = switch (redstoneMode) {
+            case IGNORED -> true;
+            case HIGH -> powered;
+            case LOW -> !powered;
+            case PULSE -> running || rising;
+        };
+        setRunning(target);
     }
 
     public ItemStackHandler items() {
@@ -209,7 +252,11 @@ public final class BlockEntityDemiurgicMatrix extends AbstractSyncedBlockEntity 
                     job == null ? 0 : Math.round(job.progress() * 100));
             case STARVED -> Component.translatable(MSG + "starved", aspectName(starved));
             case OUTPUT_FULL -> Component.translatable(MSG + "status_output_full");
-            case PAUSED -> Component.translatable(MSG + "status_paused");
+            case STOPPED -> Component.translatable(switch (redstoneMode) {
+                case HIGH -> MSG + "status_wait_high";
+                case LOW -> MSG + "status_wait_low";
+                default -> MSG + "status_wait_pulse";
+            });
             case IDLE -> Component.translatable(MSG + "status_idle");
         };
     }
@@ -244,18 +291,27 @@ public final class BlockEntityDemiurgicMatrix extends AbstractSyncedBlockEntity 
     @Override
     public boolean onCasterRightClick(
             Level level, ItemStack casterStack, Player player, BlockPos pos, Direction side, InteractionHand hand) {
-        if (level instanceof ServerLevel serverLevel && !active) {
-            if (MatrixEnvironment.validLocation(serverLevel, worldPosition)) {
-                setActive(true);
-                checkSurroundings = true;
-                serverLevel.playSound(
-                        null, worldPosition, TTSounds.CRAFTSTART.get(), SoundSource.BLOCKS, 0.5F, 1.0F);
-                say(player, MSG + "formed");
-            } else {
-                say(player, MSG + "structure");
-            }
+        if (!(level instanceof ServerLevel serverLevel)) {
+            return true;
+        }
+        if (active) {
+            say(player, MSG + "wand_formed");
+        } else if (MatrixEnvironment.validLocation(serverLevel, worldPosition)) {
+            setActive(true);
+            checkSurroundings = true;
+            serverLevel.playSound(null, worldPosition, TTSounds.CRAFTSTART.get(), SoundSource.BLOCKS, 0.5F, 1.0F);
+            say(player, MSG + "formed");
+        } else {
+            say(player, MSG + "structure");
         }
         return true;
+    }
+
+    private void setRunning(boolean value) {
+        if (running != value) {
+            running = value;
+            setChangedAndSync();
+        }
     }
 
     // ---------- the job loop ----------
@@ -268,6 +324,13 @@ public final class BlockEntityDemiurgicMatrix extends AbstractSyncedBlockEntity 
 
     private void tickServer(ServerLevel level) {
         count++;
+        boolean nowPowered = level.hasNeighborSignal(worldPosition);
+        boolean rising = nowPowered && !powered;
+        if (nowPowered != powered) {
+            powered = nowPowered;
+            setChanged();
+        }
+        applyRedstone(rising);
         if (!active || !CommonConfig.MATRIX_ENABLED.get()) {
             return;
         }
@@ -286,16 +349,16 @@ public final class BlockEntityDemiurgicMatrix extends AbstractSyncedBlockEntity 
             setStatus(Status.IDLE);
             return;
         }
-        if (level.hasNeighborSignal(worldPosition)) {
-            setStatus(Status.PAUSED);
-            return;
-        }
         if (count % RESURVEY_INTERVAL == 0) {
             checkSurroundings = true;
         }
         MatrixEnvironment env = environment(level);
         if (job == null) {
             refreshQuote(env, archetype);
+        }
+        if (!running) {
+            setStatus(Status.STOPPED);
+            return;
         }
         int delay = Math.max(1, env.cycleTime() / 2);
         if (count % delay != 0) {
@@ -487,6 +550,9 @@ public final class BlockEntityDemiurgicMatrix extends AbstractSyncedBlockEntity 
         job = null;
         starved = null;
         status = Status.IDLE;
+        if (redstoneMode == RedstoneMode.PULSE) {
+            running = false; // one copy per pulse
+        }
         checkSurroundings = true;
         setChangedAndSync();
     }
@@ -605,6 +671,9 @@ public final class BlockEntityDemiurgicMatrix extends AbstractSyncedBlockEntity 
     protected void saveAdditional(CompoundTag output, HolderLookup.Provider registries) {
         super.saveAdditional(output, registries);
         output.putBoolean("Active", active);
+        output.putBoolean("Running", running);
+        output.putBoolean("Powered", powered);
+        output.putInt("RedstoneMode", redstoneMode.ordinal());
         output.putFloat("Stability", stability);
         output.put("Inventory", items.serializeNBT(registries));
         output.putInt("Status", status.ordinal());
@@ -621,6 +690,9 @@ public final class BlockEntityDemiurgicMatrix extends AbstractSyncedBlockEntity 
     protected void loadAdditional(CompoundTag input, HolderLookup.Provider registries) {
         super.loadAdditional(input, registries);
         active = input.getBoolean("Active");
+        running = input.getBoolean("Running");
+        powered = input.getBoolean("Powered");
+        redstoneMode = RedstoneMode.byOrdinal(input.getInt("RedstoneMode"));
         stability = input.getFloat("Stability");
         if (input.contains("Inventory")) {
             items.deserializeNBT(registries, input.getCompound("Inventory"));

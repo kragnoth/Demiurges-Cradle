@@ -3,10 +3,13 @@ package com.example.thaumaturgesolver.client;
 import com.example.thaumaturgesolver.matrix.BlockEntityDemiurgicMatrix;
 import com.example.thaumaturgesolver.matrix.DemiurgicJob;
 import com.example.thaumaturgesolver.matrix.DemiurgicMatrixMenu;
+import com.example.thaumaturgesolver.matrix.RedstoneMode;
 import com.leclowndu93150.thaumaturge.api.aspect.AspectComponents;
 import com.leclowndu93150.thaumaturge.api.aspect.AspectInstance;
 import com.leclowndu93150.thaumaturge.api.aspect.AspectList;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Inventory;
@@ -23,6 +26,13 @@ public final class DemiurgicMatrixScreen extends AbstractContainerScreen<Demiurg
     private static final int BAR_W = 56;
     private static final int BAR_H = 8;
     private static final int MAX_LINES = 4;
+    private static final int BUTTON_X = 104;
+    private static final int BUTTON_Y = 86;
+    private static final int BUTTON_W = 64;
+    private static final int BUTTON_H = 14;
+
+    private Button redstoneButton;
+    private RedstoneMode shownMode;
 
     public DemiurgicMatrixScreen(DemiurgicMatrixMenu menu, Inventory inventory, Component title) {
         super(menu, inventory, title);
@@ -31,7 +41,27 @@ public final class DemiurgicMatrixScreen extends AbstractContainerScreen<Demiurg
     }
 
     @Override
+    protected void init() {
+        super.init();
+        shownMode = null;
+        redstoneButton = addRenderableWidget(Button.builder(Component.empty(), button -> {
+                    if (minecraft != null && minecraft.gameMode != null) {
+                        minecraft.gameMode.handleInventoryButtonClick(
+                                menu.containerId, DemiurgicMatrixMenu.BUTTON_REDSTONE);
+                    }
+                })
+                .bounds(leftPos + BUTTON_X, topPos + BUTTON_Y, BUTTON_W, BUTTON_H)
+                .build());
+    }
+
+    @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        RedstoneMode mode = menu.matrix().redstoneMode();
+        if (mode != shownMode) {
+            shownMode = mode;
+            redstoneButton.setMessage(mode.label());
+            redstoneButton.setTooltip(Tooltip.create(mode.tooltip()));
+        }
         super.render(graphics, mouseX, mouseY, partialTick);
         renderTooltip(graphics, mouseX, mouseY);
     }
@@ -60,6 +90,13 @@ public final class DemiurgicMatrixScreen extends AbstractContainerScreen<Demiurg
         graphics.drawString(font, title, titleLabelX, titleLabelY, 0xFFE9DDFF, false);
         graphics.drawString(font, playerInventoryTitle, inventoryLabelX, inventoryLabelY, 0xFFB8A8D8, false);
         graphics.drawString(font, matrix.statusComponent(), 8, 62, 0xFFFFFFFF, false);
+        graphics.drawString(
+                font,
+                Component.translatable("gui.thaumaturge_solver.demiurgic_matrix.redstone"),
+                BUTTON_X,
+                BUTTON_Y - 10,
+                0xFFB8A8D8,
+                false);
         AspectList price = matrix.price();
         if (price.isEmpty()) {
             return;

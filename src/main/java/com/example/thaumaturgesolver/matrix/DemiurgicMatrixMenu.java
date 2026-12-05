@@ -13,6 +13,8 @@ import net.neoforged.neoforge.items.SlotItemHandler;
 
 /** Slots: 0 archetype, 1 to 4 finished copies (take only), then the player's inventory and hotbar. */
 public final class DemiurgicMatrixMenu extends AbstractContainerMenu {
+    /** Button id for the redstone-mode button, sent through the vanilla menu-button packet. */
+    public static final int BUTTON_REDSTONE = 0;
     private static final int MACHINE_SLOTS = 1 + BlockEntityDemiurgicMatrix.OUTPUT_COUNT;
     private static final int INVENTORY_Y = 132;
     private static final int HOTBAR_Y = 190;
@@ -50,6 +52,15 @@ public final class DemiurgicMatrixMenu extends AbstractContainerMenu {
 
     public BlockEntityDemiurgicMatrix matrix() {
         return matrix;
+    }
+
+    @Override
+    public boolean clickMenuButton(Player player, int id) {
+        if (id == BUTTON_REDSTONE) {
+            matrix.cycleRedstoneMode();
+            return true;
+        }
+        return false;
     }
 
     @Override

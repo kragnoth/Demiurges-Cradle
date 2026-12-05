@@ -86,3 +86,7 @@ The addon is no longer client-only: install it on the server too (decon automati
 - Unfed matrix with an item in it was wearing stability and firing events (zaps, warp) at nearby players. Fixed: wear only
   on cycles that move essentia. Events now default to `WARP_ONLY` with a 300 s cooldown; see DEMIURGIC-MATRIX-DESIGN.md 18b.
   New config: `eventMode`, `eventCooldownSeconds`, `permanentWarpChance`; `instability` default now 0.5. Not compiled yet.
+
+## Redstone control (latest)
+- Wand start/stop removed (wand only forms). A GUI Redstone button cycles Ignored/High/Low/Pulse. `repeat` config removed.
+  See DEMIURGIC-MATRIX-DESIGN.md 18c. Existing matrices load as Ignored. Not compiled yet.

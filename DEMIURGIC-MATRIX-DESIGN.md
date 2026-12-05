@@ -144,7 +144,7 @@ toward the gap under the Demiurgic Matrix. It is in `content`, so a ~60 line fal
 1. Output: internal 4-slot buffer pulled from below (recommended), or also place finished copies on the central
    pedestal like infusion does.
 2. Archetype slot: removable only by the player, locked during a job (recommended).
-3. Redstone: powered = paused (recommended).
+3. Redstone: superseded by 18c (edge-triggered start/stop).
 4. `costMultiplier` default 1.0 (stacks with the altar's `costMult`).
 5. Research entry placement (parent `thaumaturge:infusion`) and the gated recipe (format unread).
 6. Blacklist contents (tag exists, empty) and component allow-list beyond "pristine only".
@@ -272,7 +272,7 @@ match (`MultiblockMatcher.find` anchors on the clicked block).
 - Behaviour: with a formed altar and a valid archetype it snapshots a `DemiurgicJob` (result, total, owed), drains one
   essentia unit per cycle from nearby jars (same `EssentiaSources` the Infusion Matrix uses), then places one plain copy in
   an output slot. The archetype is never consumed and is locked while a job runs. A full output keeps the paid copy and
-  retries. A redstone signal pauses it. Cost = base aspects x max(0.5, altar cost multiplier) x config multiplier, minimum
+  retries. (Redstone no longer pauses it; see 18c: redstone starts and stops it.) Cost = base aspects x max(0.5, altar cost multiplier) x config multiplier, minimum
   1 per aspect. Job state, status and the starved aspect are saved.
 - Config (`thaumaturge_solver-common.toml`): `demiurgicMatrix.enabled`, `demiurgicMatrix.costMultiplier`.
 - Test: set an archetype with a cheap aspect item (e.g. cobblestone), put essentia jars with the right aspects within range
@@ -340,6 +340,29 @@ Side effect: outside FULL mode the "instability" research discovery that `Instab
 **Not compiled or run** (no Thaumaturge jar in the authoring sandbox). Test: unfed matrix with a plank for several
 minutes (no events, status STARVED); a fed copy of a big item on a bare altar (flawed copy, one warp at most per 5
 minutes, stat via Thaumaturge's warp display); `eventMode=FULL` still behaves like infusion.
+
+## 18c. Redstone control (GUI button; the wand only forms the altar)
+The wand start/stop toggle was dropped: it was an emergency pause, and redstone automates that. A **Redstone** button in
+the Matrix screen cycles the usual tech-mod modes (Mekanism and similar use Ignored/Disabled, High, Low; some add Pulse):
+- **Ignored** (default): redstone has no effect; it works whenever it holds an archetype.
+- **High**: works only while a signal is present. **Low**: works only while no signal is present.
+- **Pulse**: each rising signal makes exactly one copy; a held signal does not repeat it.
+Manual off: set High with no signal (or Low with a signal). Wand right-click now only forms the altar (on a formed one it
+just says so).
+- State: saved `RedstoneMode` (ordinal, `RedstoneMode.java`), `Running` (the effective switch, recomputed every tick by
+  `applyRedstone`) and `Powered` (last seen signal, so a reload is not a rising edge). Mode changes apply immediately;
+  entering Pulse disarms.
+- A held-off matrix shows status "Waiting for a redstone signal / Held off by a redstone signal / Waiting for a redstone
+  pulse", keeps any unfinished copy, keeps its price quote, and recovers stability.
+- Archetype lock applies only while running with a copy in progress; swapping the archetype of a held-off matrix
+  abandons its unfinished copy (paid essentia is lost), so it can never be stuck.
+- The `repeat` config from the earlier draft was removed; Pulse mode covers one-copy-per-signal.
+- Button: vanilla menu-button packet (`handleInventoryButtonClick` -> `DemiurgicMatrixMenu.clickMenuButton`, id 0), label
+  and tooltip refreshed when the synced mode changes. Placed at (104, 86) in the 176x214 screen, caption above it.
+- Existing saved matrices load as Ignored, so they run as before.
+- Not compiled or run. Test: cycle all four modes with a lever; Pulse with a clock gives one copy per rising edge; Low
+  with the signal on holds it off mid-copy and it resumes when the signal drops; swap the archetype while held off; reload
+  with the signal held (no restart in Pulse); the button label updates and the tooltip matches.
 
 ## 19. Phase 5: research gate and recipe, gated behind the Infusion Matrix (what exists now)
 Two data files and some lang, no Java:
