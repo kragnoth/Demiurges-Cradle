@@ -2,6 +2,7 @@ package com.example.thaumaturgesolver;
 
 import com.example.thaumaturgesolver.client.ClientSetup;
 import com.example.thaumaturgesolver.decon.DeconAutomation;
+import com.example.thaumaturgesolver.matrix.DemiurgicRegistry;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
@@ -21,6 +22,7 @@ public final class ThaumaturgeSolverMod {
     public ThaumaturgeSolverMod(IEventBus modBus, ModContainer container) {
         container.registerConfig(ModConfig.Type.COMMON, CommonConfig.SPEC);
         modBus.addListener(DeconAutomation::registerCapabilities);
+        DemiurgicRegistry.register(modBus);
         NeoForge.EVENT_BUS.addListener(DeconAutomation::onPlace);
         NeoForge.EVENT_BUS.addListener(DeconAutomation::onLevelTick);
         if (FMLEnvironment.dist == Dist.CLIENT) {

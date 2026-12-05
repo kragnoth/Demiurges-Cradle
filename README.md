@@ -63,6 +63,6 @@ Shown by the same shift/always rule as Thaumaturge's own aspect row. Config: `co
 
 ## Planned: Construction Vat
 
-A designed-but-unbuilt feature: an Infusion Matrix altar with a Tesseract block on top that holds a template item and
+A designed-but-unbuilt feature: an Infusion Matrix altar with a Demiurgic Matrix block on top that holds a archetype item and
 duplicates it using essentia from nearby jars. See `VAT-DESIGN.md`. Its assets already ship in the jar but the block is
 not registered yet, so nothing appears in game.

@@ -1,0 +1,12 @@
+{
+  "type": "minecraft:block",
+  "pools": [
+    {
+      "rolls": 1.0,
+      "bonus_rolls": 0.0,
+      "entries": [ { "type": "minecraft:item", "name": "thaumaturge_solver:demiurgic_matrix" } ],
+      "conditions": [ { "condition": "minecraft:survives_explosion" } ]
+    }
+  ],
+  "random_sequence": "thaumaturge_solver:blocks/demiurgic_matrix"
+}

@@ -1,8 +1,8 @@
 # Construction Vat ("Tesseract"): design notes and handoff
 
-Status: **designed, not built.** Only assets, lang keys, a loot table and an empty blacklist tag exist (see "Files
-added"). No Java was written, because nothing can be compiled in the authoring sandbox. Read this file first, then
-`PROGRESS.md`.
+Status: **Phase 1 written, untested.** Block, item and block entity are registered (`vat/VatRegistry`, `BlockTesseract`,
+`BlockEntityTesseract`); caster right-click forms the altar. Phases 2 to 6 are not built. Nothing is compiled in the
+authoring sandbox, so the user builds and tests. Read this file first, then `PROGRESS.md`.
 
 ## 1. What we are building
 An **Infusion Matrix altar with a Tesseract block on top instead of the Infusion Matrix block.** Same shape and same
@@ -165,10 +165,20 @@ A portable "template item" holding a stack in a data component (bundle-style hoo
 These reference an unregistered block; they do nothing until phase 1.
 
 ## 10. Phases
-1. Register block, item, block entity (extends `AbstractSyncedBlockEntity`). Caster right-click forms the altar via
+1. **[written, untested]** Register block, item, block entity (extends `AbstractSyncedBlockEntity`). Caster right-click forms the altar via
    `validLocation`; action-bar feedback. Build and look at it on top of an altar.
 2. Sided `ItemStackHandler`, capability provider and template rules. Test hoppers on every face and at M-1.
 3. Job loop with `EssentiaSources`, `survey` cost and speed, NBT save/load.
 4. Menu and screen (template slot, output slots, cost and progress, "starved of X").
 5. Research entry, gated recipe, config, JEI note, README/PROGRESS updates.
 6. Polish: floating template renderer, particles, sounds, goggles readout (`IGogglesReadout`).
+
+## 11. Phase 1 notes (what exists now)
+- `/give @s thaumaturge_solver:tesseract` or the Thaumaturge creative tab; no crafting recipe yet (phase 5).
+- Wand/caster right-click on the Tesseract: forms the altar if `MatrixEnvironment.validLocation` passes (action bar
+  `vat.formed`), else shows `vat.structure`. Plain right-click shows `vat.formed` / `vat.not_formed` (placeholder for the
+  phase 4 GUI). Idle revalidation every 100 ticks clears `active` if the altar breaks. `Active` is saved and synced.
+- Test: build an infusion altar (pedestal at M-2, four matching pillars at the corners), put the Tesseract at M, use a
+  wand on it. Break a pillar and wait up to 5 s: right-click should now say dormant. Check it is translucent, that two
+  adjacent Tesseracts hide the face between them, and that it drops itself.
+- Not done yet: sided inventory, jobs, GUI, recipe, research gate, renderer, sounds beyond the forming sound.

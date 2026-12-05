@@ -46,10 +46,10 @@ The addon is no longer client-only: install it on the server too (decon automati
 5. **Auto-aspects for modded items** (conditional datapack JSON or recipe-derived aspects). Start by reading
    `content/aspect/AspectIndexBuilder` and `RegisterAspectContributorsEvent`.
 6. Focal Manipulator (spell editor) helpers, golem presets, taint presets: brainstorm only, nothing verified.
-7. **Construction Vat / Tesseract** (designed, not built): an Infusion Matrix altar with a Tesseract block on top in
-   place of the matrix block. It holds a template item and duplicates it for essentia from jars, reusing the matrix's
-   structure check, forming, cost and speed. Full design and open decisions are in `VAT-DESIGN.md`. Assets exist but
-   the block is not registered. First addon content that registers blocks, block entities and a menu.
+7. **Construction Vat / Demiurgic Matrix** (designed, not built): an Infusion Matrix altar with a Demiurgic Matrix block on top in
+   place of the matrix block. It holds an archetype item and duplicates it for essentia from jars, reusing the matrix's
+   structure check, forming, cost and speed. Full design and open decisions are in `VAT-DESIGN.md`. Phases 1 (block, forming) and 2 (sided
+   inventory, archetype rules) are written but untested; phases 3 to 6 remain. First addon content that registers blocks, block entities and a menu.
 
 ## Working notes
 - No Gradle build was possible in the authoring sandbox (maven not reachable); every build/compile error came from the user's
@@ -57,7 +57,7 @@ The addon is no longer client-only: install it on the server too (decon automati
 
 ## Facts learned for the vat (see VAT-DESIGN.md for detail)
 - Altar (`MatrixEnvironment`): central `BlockPedestal` at M-2, four same-type `BlockPillar` at (+-1,-2,+-1), optional
-  upgrades at (+-1,-3,+-1). `validLocation(level,pos)` ignores the block at `pos`, so it works for the Tesseract.
+  upgrades at (+-1,-3,+-1). `validLocation(level,pos)` ignores the block at `pos`, so it works for the Demiurgic Matrix.
   M-1 is unchecked, so a hopper can sit under the top block.
 - Forming = caster right-click sets `active` if valid; revalidated every 100 (idle) / 20 (busy) ticks.
 - `survey` gives `cycleTime` (base 10), `costMult` (base 1.0) and stability from pillars, pedestals and upgrades; the
@@ -69,3 +69,20 @@ The addon is no longer client-only: install it on the server too (decon automati
 - Hoppers: pushing from above queries side UP; pulling from the block above a hopper queries side DOWN.
 - Research entries are datapack JSON (`data/<ns>/thaumaturge/research_entry/*.json`); the infusion tree category is
   `thaumaturge:infusion`. Recipe JSON format not yet read.
+- **Altar conversion (verified, see VAT-DESIGN.md section 12):** the infusion altar is built from Arcane Stone columns two
+  blocks tall at the four corners, an Arcane Pedestal in the centre two below the top, and an Infusion Matrix on top. A
+  Salis Mundus right-click converts it (lower stone becomes a Pillar, upper stone becomes air). The stock blueprint wants a
+  matrix on top, so a Demiurgic Matrix altar is built with a matrix then swapped, unless the addon adds its own blueprint and
+  dust recipe.
+- **Vat visuals (user request, see VAT-DESIGN.md section 13):** make the Demiurgic Matrix look like a 4D cube (inner cube inside an
+  outer cube, corners joined) and animate it like the Infusion Matrix (wake-up ramp, then spinning). Needs `activeSince`
+  synced and a block entity renderer.
+- **Matrix instability (built after phase 4, see DEMIURGIC-MATRIX-DESIGN.md section 18):** infusion-style stability; an
+  unstable altar fires Thaumaturge's instability events and flaws the copy into a random item from one of the original's
+  smallest item tags (or nothing). Config `instability` and `flawedOutputs`. Phase 5 (research entry and Infusion-Matrix-gated recipe, DEMIURGIC-MATRIX-DESIGN.md section 19) is written but untested.
+- **Vat visuals done (DEMIURGIC-MATRIX-DESIGN.md section 20):** wireframe 4D cube, floating archetype, matrix-style wake-up. Still open: particles, extra sounds, goggles readout, custom texture.
+
+## Instability fix (latest)
+- Unfed matrix with an item in it was wearing stability and firing events (zaps, warp) at nearby players. Fixed: wear only
+  on cycles that move essentia. Events now default to `WARP_ONLY` with a 300 s cooldown; see DEMIURGIC-MATRIX-DESIGN.md 18b.
+  New config: `eventMode`, `eventCooldownSeconds`, `permanentWarpChance`; `instability` default now 0.5. Not compiled yet.

@@ -10,6 +10,9 @@ import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.ContainerScreenEvent;
 import net.neoforged.neoforge.client.event.ScreenEvent;
+import com.example.thaumaturgesolver.matrix.DemiurgicRegistry;
+import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
 import net.neoforged.neoforge.common.NeoForge;
 
 /** Wires the overlay into the research table screen using only public NeoForge events (no mixins). */
@@ -18,6 +21,8 @@ public final class ClientSetup {
 
     public static void init(IEventBus modBus) {
         modBus.addListener(KeyBindings::register);
+        modBus.addListener(ClientSetup::onRegisterScreens);
+        modBus.addListener(ClientSetup::onRegisterRenderers);
         NeoForge.EVENT_BUS.addListener(ClientSetup::onClientTick);
         NeoForge.EVENT_BUS.addListener(ClientSetup::onForeground);
         NeoForge.EVENT_BUS.addListener(ClientSetup::onScreenRenderPost);
@@ -43,6 +48,14 @@ public final class ClientSetup {
         if (active() && event.getContainerScreen() instanceof ResearchTableScreen screen) {
             Overlay.render(screen, screen.getMenu(), event.getGuiGraphics(), event.getMouseX(), event.getMouseY());
         }
+    }
+
+    private static void onRegisterRenderers(EntityRenderersEvent.RegisterRenderers event) {
+        event.registerBlockEntityRenderer(DemiurgicRegistry.DEMIURGIC_MATRIX_BE.get(), DemiurgicMatrixRenderer::new);
+    }
+
+    private static void onRegisterScreens(RegisterMenuScreensEvent event) {
+        event.register(DemiurgicRegistry.DEMIURGIC_MATRIX_MENU.get(), DemiurgicMatrixScreen::new);
     }
 
     private static void onScreenRenderPost(ScreenEvent.Render.Post event) {

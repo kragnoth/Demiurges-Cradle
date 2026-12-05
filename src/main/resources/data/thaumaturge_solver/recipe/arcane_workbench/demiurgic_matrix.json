@@ -1,0 +1,54 @@
+{
+  "type": "thaumaturge:arcane_workbench_shaped",
+  "vis": 300,
+  "research": {
+    "entry": "thaumaturge_solver:demiurgic_matrix",
+    "stage": 1
+  },
+  "crystals": [
+    {
+      "aspect": "thaumaturge:aer",
+      "amount": 4
+    },
+    {
+      "aspect": "thaumaturge:ignis",
+      "amount": 4
+    },
+    {
+      "aspect": "thaumaturge:terra",
+      "amount": 4
+    },
+    {
+      "aspect": "thaumaturge:aqua",
+      "amount": 4
+    },
+    {
+      "aspect": "thaumaturge:ordo",
+      "amount": 4
+    },
+    {
+      "aspect": "thaumaturge:perditio",
+      "amount": 4
+    }
+  ],
+  "key": {
+    "A": {
+      "item": "minecraft:amethyst_shard"
+    },
+    "D": {
+      "item": "minecraft:diamond"
+    },
+    "M": {
+      "item": "thaumaturge:infusion_matrix"
+    }
+  },
+  "pattern": [
+    "ADA",
+    "DMD",
+    "ADA"
+  ],
+  "result": {
+    "id": "thaumaturge_solver:demiurgic_matrix",
+    "count": 1
+  }
+}
